@@ -1,0 +1,123 @@
+name: Build Windows Installer
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      MUSEDIVE_VERSION: 0.1.${{ github.run_number }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore solution
+        run: dotnet restore MuseDive.sln
+
+      - name: Run protocol and core security unit tests
+        run: dotnet test MuseDive.sln -c Release --no-restore --verbosity normal
+
+      - name: Publish self-contained win-x64 app
+        run: |
+          dotnet publish src/MuseDive.App/MuseDive.App.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishReadyToRun=true `
+            -p:MUSEDIVE_VERSION=$env:MUSEDIVE_VERSION `
+            -o publish/win-x64
+
+      - name: Sign published binaries (optional Authenticode cert)
+        env:
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WIN_CERT_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:WIN_CERT_PASSWORD)) {
+            Write-Host "No Authenticode signing secrets configured; building unsigned binaries."
+            exit 0
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "musedive-sign.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WIN_CERT_PFX_BASE64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found on runner" }
+          $targets = @(
+            "publish\win-x64\MuseDive.exe",
+            "publish\win-x64\MuseDive.Core.dll",
+            "publish\win-x64\MuseDive.Protocol.dll",
+            "publish\win-x64\MuseDive.Windows.dll"
+          )
+          foreach ($file in $targets) {
+            if (Test-Path $file) {
+              & $signtool.FullName sign /f $pfxPath /p $env:WIN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $file
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $file" }
+            }
+          }
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DMyAppVersion=$env:MUSEDIVE_VERSION" "/DPublishDir=..\publish\win-x64" "installer\MuseDive.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Sign installer executable (optional Authenticode cert)
+        env:
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WIN_CERT_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:WIN_CERT_PASSWORD)) {
+            Write-Host "No Authenticode signing secrets configured; leaving installer unsigned."
+            exit 0
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "musedive-sign.pfx"
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found on runner" }
+          $setup = "installer\Output\MuseDiveSetup-$env:MUSEDIVE_VERSION.exe"
+          & $signtool.FullName sign /f $pfxPath /p $env:WIN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $setup
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for installer" }
+
+      - name: Clean up temporary signing certificate
+        if: always()
+        shell: pwsh
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP "musedive-sign.pfx"
+          if (Test-Path $pfxPath) { Remove-Item -Force $pfxPath }
+
+      - name: Package portable zip and SHA-256 checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $setup = "installer\Output\MuseDiveSetup-$env:MUSEDIVE_VERSION.exe"
+          Copy-Item $setup dist\
+          Compress-Archive -Path "publish\win-x64\*" -DestinationPath "dist\MuseDive-Portable-$env:MUSEDIVE_VERSION-win-x64.zip" -Force
+          Get-ChildItem dist\* | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -Encoding UTF8 dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
+
+      - name: Upload Windows installer and portable artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: musedive-windows-${{ env.MUSEDIVE_VERSION }}
+          path: dist/*
+          retention-days: 30

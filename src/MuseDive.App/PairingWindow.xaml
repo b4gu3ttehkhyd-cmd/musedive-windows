@@ -1,0 +1,59 @@
+<Window x:Class="MuseDive.App.PairingWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Pair MuseDive PC with Muse"
+        Width="520"
+        Height="430"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        Background="#E4E4E1">
+    <Grid Margin="14">
+        <TabControl Background="#EFEFEC" BorderBrush="#D1D1CC">
+            <TabItem Header="Bluetooth Pairing (Muse App)">
+                <StackPanel Margin="14">
+                    <TextBlock Text="Pair directly with the Muse app over Bluetooth LE"
+                               FontSize="14" FontWeight="SemiBold" Foreground="#18181B" Margin="0,0,0,6"/>
+                    <TextBlock Text="1. In the Muse mobile app, open Settings → Gadget SDK and copy your SDK token (starts with mgst_).&#x0a;2. Paste it below and click Start BLE Pairing.&#x0a;3. In the Muse app, choose Add Gadget and select this PC."
+                               TextWrapping="Wrap" FontSize="12" Foreground="#4A4A50" Margin="0,0,0,10"/>
+
+                    <Border Background="#FFFFFF" BorderBrush="#DDDCD7" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,10">
+                        <TextBlock x:Name="BleSupportText" Text="Checking Bluetooth BLE Peripheral support…" TextWrapping="Wrap" FontSize="12" Foreground="#333338"/>
+                    </Border>
+
+                    <TextBlock Text="Muse Gadget SDK Token (mgst_…)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                    <PasswordBox x:Name="SdkTokenBox" Height="32" VerticalContentAlignment="Center" Padding="6,0" Margin="0,0,0,10"/>
+
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                        <Button x:Name="BleToggleButton" Content="Start BLE Pairing" Width="150" Height="34"
+                                Background="#FF5B14" Foreground="#FFFFFF" BorderThickness="0" FontWeight="SemiBold"
+                                Click="OnBleToggleClick"/>
+                        <Button Content="Close" Width="90" Height="34" Margin="10,0,0,0" Click="OnCloseClick"/>
+                    </StackPanel>
+
+                    <TextBlock x:Name="BleStatusText" Text="Idle." TextWrapping="Wrap" FontSize="12" Foreground="#222226"/>
+                </StackPanel>
+            </TabItem>
+
+            <TabItem Header="Import muse-pairing.json">
+                <StackPanel Margin="14">
+                    <TextBlock Text="Import a Muse pairing file (fallback)"
+                               FontSize="14" FontWeight="SemiBold" Foreground="#18181B" Margin="0,0,0,6"/>
+                    <TextBlock Text="If this PC's Bluetooth driver does not support BLE Peripheral mode, import a muse-pairing.json credential file here. MuseDive verifies it against Muse servers and encrypts it with Windows DPAPI."
+                               TextWrapping="Wrap" FontSize="12" Foreground="#4A4A50" Margin="0,0,0,14"/>
+
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                        <Button x:Name="BrowseButton" Content="Choose muse-pairing.json…" Width="200" Height="34"
+                                Background="#18181B" Foreground="#FFFFFF" BorderThickness="0" FontWeight="SemiBold"
+                                Click="OnBrowseFileClick"/>
+                        <Button x:Name="DeleteSourceButton" Content="Delete Plaintext JSON" Width="165" Height="34" Margin="10,0,0,0"
+                                Visibility="Collapsed" Click="OnDeleteSourceClick"/>
+                    </StackPanel>
+
+                    <Border Background="#FFFFFF" BorderBrush="#DDDCD7" BorderThickness="1" CornerRadius="6" Padding="10">
+                        <TextBlock x:Name="ImportStatusText" Text="No file imported yet." TextWrapping="Wrap" FontSize="12" Foreground="#222226"/>
+                    </Border>
+                </StackPanel>
+            </TabItem>
+        </TabControl>
+    </Grid>
+</Window>
