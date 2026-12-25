@@ -19,6 +19,8 @@ public sealed class WindowsPcBackend : IPcBackend, IDisposable
     public WindowManager Windows { get; }
     public UiAutomationReader UiAutomation { get; }
     public ScreenCapturer Capturer { get; }
+    public BackgroundInputController BackgroundInput { get; }
+    public WaitForEngine WaitFor { get; }
     public InputController Input { get; }
     public HumanInputMonitor HumanInput { get; }
     public AppAndProcessManager Apps { get; }
@@ -40,7 +42,9 @@ public sealed class WindowsPcBackend : IPcBackend, IDisposable
         Monitors = new MonitorManager();
         Windows = new WindowManager(Monitors);
         UiAutomation = new UiAutomationReader(Windows, Monitors, getPolicy);
-        Capturer = new ScreenCapturer(Monitors, Windows, getPolicy);
+        Capturer = new ScreenCapturer(Monitors, Windows, UiAutomation, getPolicy);
+        BackgroundInput = new BackgroundInputController(Windows, UiAutomation, Capturer);
+        WaitFor = new WaitForEngine(Windows, UiAutomation, getPolicy);
 
         // Wire InputController <-> HumanInputMonitor using the same per-session random InputTag.
         HumanInputMonitor? monitorRef = null;
@@ -57,7 +61,16 @@ public sealed class WindowsPcBackend : IPcBackend, IDisposable
     public bool IsSecureDesktopActive => Win32.IsSecureDesktopActive();
     public bool IsHumanActivityPaused(out int remainingMs) => HumanInput.IsHumanActivityPaused(out remainingMs);
     public WindowInfo? GetForegroundWindow() => Windows.GetForegroundWindow();
+    public WindowInfo? GetWindowByHandle(long hwnd) => Windows.GetWindowByHandle(hwnd);
     public bool IsSelfWindow(long hwnd) => Windows.IsSelfWindow(hwnd);
+
+    public WindowConflictInfo CheckWindowConflict(long hwnd, string? processName, bool yieldOnSameApp) =>
+        HumanInput.CheckWindowConflict(hwnd, processName, yieldOnSameApp);
+
+    public IDisposable BeginBackgroundTarget(long hwnd, string? processName, bool yieldOnSameApp, CancellationTokenSource cancelOnConflict) =>
+        HumanInput.BeginBackgroundTarget(hwnd, processName, yieldOnSameApp, cancelOnConflict);
+
+    public void InvalidateWindowCache(long hwnd) => UiAutomation.InvalidateWindow(hwnd);
 
     public Task<IReadOnlyList<MonitorInfo>> GetMonitorsAsync(CancellationToken ct = default) =>
         Task.Run(() => Monitors.GetMonitors(), ct);
@@ -68,14 +81,74 @@ public sealed class WindowsPcBackend : IPcBackend, IDisposable
     public Task<(bool Ok, string? Error)> ControlWindowAsync(long hwnd, string action, int? x, int? y, int? width, int? height, CancellationToken ct = default) =>
         Task.Run(() => Windows.ControlWindow(hwnd, action, x, y, width, height), ct);
 
-    public Task<ScreenTreeResult> ReadScreenTreeAsync(long? hwnd, int maxNodes, CancellationToken ct = default) =>
-        UiAutomation.ReadTreeAsync(hwnd, maxNodes, ct);
+    public Task<ScreenTreeResult> ReadScreenTreeAsync(long? hwnd, int maxNodes, ScreenQueryOptions? query = null, CancellationToken ct = default) =>
+        UiAutomation.ReadTreeAsync(hwnd, maxNodes, query, ct);
 
-    public Task<(bool Ok, string Method, string? Error)> InvokeUiElementAsync(long hwnd, int elementIndex, string action, string? textValue, CancellationToken ct = default) =>
-        UiAutomation.InvokeElementAsync(hwnd, elementIndex, action, textValue, ct);
+    public Task<ActionExecutionResult> InvokeUiElementAsync(
+        long hwnd,
+        int? elementIndex,
+        string? elementRef,
+        string action,
+        string? textValue,
+        double? rangeValue = null,
+        int? deltaY = null,
+        int? deltaX = null,
+        CancellationToken ct = default) =>
+        UiAutomation.InvokeElementAsync(hwnd, elementIndex, elementRef, action, textValue, rangeValue, deltaY, deltaX, ct);
 
-    public Task<ScreenshotResult> CaptureScreenshotAsync(string mode, string? monitorId, long? hwnd, RectPx? region, int maxSide, int qualityPercent, CancellationToken ct = default) =>
-        Capturer.CaptureAsync(mode, monitorId, hwnd, region, maxSide, qualityPercent, ct);
+    public Task<ActionExecutionResult> BackgroundClickAsync(
+        long hwnd,
+        int? elementIndex,
+        string? elementRef,
+        int? x,
+        int? y,
+        string button,
+        int clicks,
+        string? action = null,
+        double? rangeValue = null,
+        CancellationToken ct = default) =>
+        BackgroundInput.ClickAsync(hwnd, elementIndex, elementRef, x, y, button, clicks, action, rangeValue, ct);
+
+    public Task<ActionExecutionResult> BackgroundTypeAsync(
+        long hwnd,
+        int? elementIndex,
+        string? elementRef,
+        string text,
+        bool pressEnter,
+        bool clearFirst,
+        CancellationToken ct = default) =>
+        BackgroundInput.TypeAsync(hwnd, elementIndex, elementRef, text, pressEnter, clearFirst, ct);
+
+    public Task<ActionExecutionResult> BackgroundKeyAsync(long hwnd, string keySpec, CancellationToken ct = default) =>
+        BackgroundInput.KeyAsync(hwnd, keySpec, ct);
+
+    public Task<ActionExecutionResult> BackgroundScrollAsync(
+        long hwnd,
+        int? elementIndex,
+        string? elementRef,
+        int? x,
+        int? y,
+        int deltaY,
+        int deltaX,
+        CancellationToken ct = default) =>
+        BackgroundInput.ScrollAsync(hwnd, elementIndex, elementRef, x, y, deltaY, deltaX, ct);
+
+    public Task<ActionExecutionResult> OpenAppBackgroundAsync(string nameOrPath, CancellationToken ct = default) =>
+        Apps.OpenAppBackgroundAsync(nameOrPath, ct);
+
+    public Task<WaitForResult> WaitForAsync(WaitForRequest request, CancellationToken ct = default) =>
+        WaitFor.WaitForAsync(request, ct);
+
+    public Task<ScreenshotResult> CaptureScreenshotAsync(
+        string mode,
+        string? monitorId,
+        long? hwnd,
+        RectPx? region,
+        int maxSide,
+        int qualityPercent,
+        ScreenshotOptions? options = null,
+        CancellationToken ct = default) =>
+        Capturer.CaptureAsync(mode, monitorId, hwnd, region, maxSide, qualityPercent, options, ct);
 
     public Task<(bool Ok, string? Error)> ClickAsync(int x, int y, string button, int clicks, IReadOnlyList<string> modifiers, CancellationToken ct = default) =>
         Input.ClickAsync(x, y, button, clicks, modifiers, ct);

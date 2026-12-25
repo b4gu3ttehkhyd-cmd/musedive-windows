@@ -70,6 +70,7 @@ public partial class App : WpfApplication
             }),
             onTogglePause: () => Dispatcher.BeginInvoke(() => _host.TogglePause()),
             onEmergencyStop: () => _host.EmergencyStop(),
+            onSetInputMode: mode => Dispatcher.BeginInvoke(() => _host.SetInputMode(mode)),
             onOpenPairing: () => Dispatcher.BeginInvoke(() =>
             {
                 _mainWindow.ShowAndBringToFront();

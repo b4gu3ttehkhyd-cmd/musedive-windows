@@ -21,6 +21,17 @@ public enum CapabilityDecision
     Off,
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum InputModePolicy
+{
+    /// <summary>Try background UIA / verified posted messages first; fall back to foreground only when Jeffrey is idle.</summary>
+    BackgroundFirst,
+    /// <summary>Strict background only: never move the real cursor, steal focus, or overwrite the shared clipboard.</summary>
+    BackgroundOnly,
+    /// <summary>Allow foreground SendInput when Jeffrey is idle (still respects auto-pause and Emergency Stop).</summary>
+    ForegroundAllowed,
+}
+
 public sealed record TerminalArgRule(
     string Name,
     string Pattern,
@@ -43,6 +54,10 @@ public sealed record TerminalCommandTemplate(
 public sealed class UserPolicyConfig
 {
     public bool StartWithWindows { get; set; }
+    /// <summary>Default v0.2 mode: background-first so Jeffrey can use his PC freely without focus steals or cursor fights.</summary>
+    public InputModePolicy DefaultInputMode { get; set; } = InputModePolicy.BackgroundFirst;
+    /// <summary>When true, Tofu yields background control if Jeffrey starts using the same window OR another window of the same app.</summary>
+    public bool YieldOnSameApp { get; set; } = true;
     public bool AutoPauseOnHumanInput { get; set; } = true;
     public int HumanInputPauseCooldownMs { get; set; } = 4_000;
     public int HumanMouseDeadzonePx { get; set; } = 12;
@@ -83,9 +98,9 @@ public sealed class UserPolicyConfig
     public static PermissionTier TierOf(string command) => command switch
     {
         "device.health" or "device.guide" or "pc.status" or "pc.monitors" or "pc.windows" or
-            "pc.apps" or "pc.processes" or "pc.screen" or "pc.screenshot" => PermissionTier.Observe,
+            "pc.apps" or "pc.processes" or "pc.screen" or "pc.screenshot" or "pc.wait_for" => PermissionTier.Observe,
         "pc.click" or "pc.drag" or "pc.scroll" or "pc.zoom" or "pc.type" or "pc.key" or
-            "pc.window" or "pc.open" or "pc.volume" or "pc.brightness" or "pc.clipboard_set" => PermissionTier.StandardControl,
+            "pc.window" or "pc.open" or "pc.volume" or "pc.brightness" or "pc.clipboard_set" or "pc.batch" => PermissionTier.StandardControl,
         "pc.clipboard_get" or "pc.file_open" or "pc.downloads" or "pc.exec" => PermissionTier.Sensitive,
         "pc.power" => PermissionTier.CriticalPower,
         _ => PermissionTier.CriticalPower,

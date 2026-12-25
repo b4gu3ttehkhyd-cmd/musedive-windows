@@ -14,7 +14,7 @@ jobs:
   build-windows:
     runs-on: windows-latest
     env:
-      MUSEDIVE_VERSION: 0.1.${{ github.run_number }}
+      MUSEDIVE_VERSION: 0.2.${{ github.run_number }}
 
     steps:
       - name: Checkout repository

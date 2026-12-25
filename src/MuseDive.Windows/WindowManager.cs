@@ -37,6 +37,14 @@ public sealed class WindowManager(MonitorManager monitors)
         return BuildInfo(hwnd, hwnd, monitors.GetMonitors());
     }
 
+    public WindowInfo? GetWindowByHandle(long hwndLong)
+    {
+        var hwnd = (IntPtr)hwndLong;
+        if (hwnd == IntPtr.Zero || !Win32.IsWindow(hwnd)) return null;
+        var fg = Win32.GetForegroundWindow();
+        return BuildInfo(hwnd, fg, monitors.GetMonitors());
+    }
+
     public IReadOnlyList<WindowInfo> GetTopLevelWindows()
     {
         var monList = monitors.GetMonitors();
@@ -72,26 +80,34 @@ public sealed class WindowManager(MonitorManager monitors)
         {
             case "focus":
                 return (FocusWindow(hwnd), null);
+            case "restore_background":
+                // Unminimize / restore cleanly WITHOUT stealing foreground focus from the owner.
+                Win32.ShowWindow(hwnd, Win32.SW_SHOWNOACTIVATE);
+                Win32.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                    Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
+                return (true, null);
             case "minimize":
-                Win32.ShowWindow(hwnd, Win32.SW_MINIMIZE);
+                Win32.ShowWindow(hwnd, Win32.SW_SHOWMINNOACTIVE);
                 return (true, null);
             case "maximize":
                 Win32.ShowWindow(hwnd, Win32.SW_SHOWMAXIMIZED);
                 return (true, null);
             case "restore":
-                Win32.ShowWindow(hwnd, Win32.SW_RESTORE);
+                Win32.ShowWindow(hwnd, Win32.SW_SHOWNOACTIVATE);
                 return (true, null);
             case "close":
                 Win32.PostMessageW(hwnd, Win32.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
                 return (true, null);
             case "move":
                 if (x is null || y is null) return (false, "x and y are required for move");
-                Win32.ShowWindow(hwnd, Win32.SW_RESTORE);
-                return (Win32.SetWindowPos(hwnd, IntPtr.Zero, x.Value, y.Value, 0, 0, Win32.SWP_NOSIZE | Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE), null);
+                Win32.ShowWindow(hwnd, Win32.SW_SHOWNOACTIVATE);
+                return (Win32.SetWindowPos(hwnd, IntPtr.Zero, x.Value, y.Value, 0, 0,
+                    Win32.SWP_NOSIZE | Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE), null);
             case "resize":
                 if (width is null || height is null || width <= 0 || height <= 0) return (false, "positive width and height required for resize");
-                Win32.ShowWindow(hwnd, Win32.SW_RESTORE);
-                return (Win32.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, width.Value, height.Value, Win32.SWP_NOMOVE | Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE), null);
+                Win32.ShowWindow(hwnd, Win32.SW_SHOWNOACTIVATE);
+                return (Win32.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, width.Value, height.Value,
+                    Win32.SWP_NOMOVE | Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE), null);
             default:
                 return (false, $"unsupported_action:{action}");
         }

@@ -5,7 +5,7 @@
     <LangVersion>12</LangVersion>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Deterministic>true</Deterministic>
-    <VersionPrefix Condition="'$(MUSEDIVE_VERSION)' == ''">0.1.0</VersionPrefix>
+    <VersionPrefix Condition="'$(MUSEDIVE_VERSION)' == ''">0.2.0</VersionPrefix>
     <VersionPrefix Condition="'$(MUSEDIVE_VERSION)' != ''">$(MUSEDIVE_VERSION)</VersionPrefix>
     <Authors>MuseDive</Authors>
     <Product>MuseDive PC</Product>
