@@ -1,0 +1,99 @@
+<Window x:Class="MuseDive.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="MuseDive PC"
+        Width="390"
+        SizeToContent="Height"
+        ResizeMode="CanMinimize"
+        WindowStartupLocation="CenterScreen"
+        Background="#E4E4E1">
+    <Border Margin="14" Padding="18" Background="#EFEFEC" CornerRadius="16" BorderBrush="#D2D2CD" BorderThickness="1">
+        <StackPanel>
+            <!-- Header -->
+            <DockPanel Margin="0,0,0,14">
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
+                    <TextBlock Text="MuseDive PC" FontSize="17" FontWeight="Bold" Foreground="#18181B"/>
+                    <TextBlock x:Name="VersionText" Text="v0.1.0" FontSize="11.5" Foreground="#6C6C72" VerticalAlignment="Bottom" Margin="8,0,0,2"/>
+                </StackPanel>
+
+                <Border DockPanel.Dock="Right" HorizontalAlignment="Right" Background="#FFFFFF" BorderBrush="#DADAD4" BorderThickness="1" CornerRadius="12" Padding="10,4">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse x:Name="StatusLamp" Width="9" Height="9" Fill="#8C8C92" Margin="0,0,7,0"/>
+                        <TextBlock x:Name="StatusBadgeText" Text="Stopped" FontSize="11.5" FontWeight="SemiBold" Foreground="#222226"/>
+                    </StackPanel>
+                </Border>
+            </DockPanel>
+
+            <!-- Pairing row -->
+            <Border Background="#FFFFFF" BorderBrush="#DFDFDA" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,14">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Left">
+                        <TextBlock Text="MUSE LINK" FontSize="10" FontWeight="Bold" Foreground="#7A7A82"/>
+                        <TextBlock x:Name="PairingSummaryText" Text="Not paired" FontSize="13" FontWeight="SemiBold" Foreground="#18181B" Margin="0,2,0,0"/>
+                    </StackPanel>
+                    <Button x:Name="PairButton" DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center"
+                            Content="Pair…" Padding="12,5" Background="#EFEFEC" BorderBrush="#CECEC8" FontSize="12" FontWeight="SemiBold"
+                            Click="OnPairClick"/>
+                </DockPanel>
+            </Border>
+
+            <!-- Primary Start / Stop Button -->
+            <Button x:Name="StartStopButton"
+                    Content="Start"
+                    Height="56"
+                    FontSize="17"
+                    FontWeight="Bold"
+                    Foreground="#FFFFFF"
+                    Background="#FF5B14"
+                    BorderThickness="0"
+                    Cursor="Hand"
+                    Click="OnStartStopClick"
+                    Margin="0,0,0,10">
+                <Button.Resources>
+                    <Style TargetType="Border">
+                        <Setter Property="CornerRadius" Value="12"/>
+                    </Style>
+                </Button.Resources>
+            </Button>
+
+            <!-- Running Controls: Pause / Emergency Stop -->
+            <Grid x:Name="RunningControlsRow" Margin="0,0,0,12" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="PauseButton" Grid.Column="0" Content="Pause" Height="34"
+                        Background="#FFFFFF" BorderBrush="#CECEC8" FontWeight="SemiBold"
+                        Click="OnPauseClick"/>
+                <Button Grid.Column="2" Content="Emergency Stop" Height="34"
+                        Background="#18181B" Foreground="#FFFFFF" BorderThickness="0" FontWeight="SemiBold"
+                        Click="OnEmergencyStopClick"/>
+            </Grid>
+
+            <!-- Status / Last Command strip -->
+            <Border Background="#E8E8E4" CornerRadius="8" Padding="10,8" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock x:Name="LastActivityText" Text="No remote commands yet." FontSize="11.5" Foreground="#3C3C42" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="HotkeyHintText" Text="Emergency Stop: Ctrl+Alt+Shift+Esc · Auto-pauses when you type or move the mouse"
+                               FontSize="10.5" Foreground="#6A6A72" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Minimal footer actions -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Button Grid.Column="0" Content="Settings &amp; Audit Log" Height="34"
+                        Background="#FFFFFF" BorderBrush="#CECEC8" FontSize="12" FontWeight="SemiBold"
+                        Click="OnSettingsClick"/>
+                <Button Grid.Column="2" Content="Hide to Tray" Height="34" Padding="12,0"
+                        Background="#EFEFEC" BorderBrush="#CECEC8" FontSize="12"
+                        Click="OnHideToTrayClick"/>
+            </Grid>
+        </StackPanel>
+    </Border>
+</Window>
