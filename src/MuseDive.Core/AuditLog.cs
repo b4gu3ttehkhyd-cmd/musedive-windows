@@ -17,7 +17,13 @@ public sealed record AuditEntry(
     string SanitizedParams,
     string Outcome,
     long DurationMs,
-    string? Detail = null);
+    string? Detail = null,
+    string? Route = null,
+    bool? Background = null,
+    long GateMs = 0,
+    long ExecMs = 0,
+    long VerifyMs = 0,
+    long UploadMs = 0);
 
 public static class AuditRedactor
 {
@@ -33,14 +39,20 @@ public static class AuditRedactor
 
     private static readonly HashSet<string> SensitiveKeys = new(StringComparer.OrdinalIgnoreCase)
     {
-        "password", "token", "access_token", "refresh_token", "sdk_token", "secret", "data_base64", "image_base64",
+        "password", "token", "access_token", "refresh_token", "sdk_token", "secret", "data_base64", "image_base64", "content_base64",
     };
 
     public static string SanitizeParams(string command, JsonObject? paramsObj)
     {
         if (paramsObj is null || paramsObj.Count == 0) return "{}";
+        var copy = SanitizeObject(command, paramsObj, depth: 0);
+        return copy.ToJsonString(ReadableOptions);
+    }
+
+    private static JsonObject SanitizeObject(string command, JsonObject obj, int depth)
+    {
         var copy = new JsonObject();
-        foreach (var (key, value) in paramsObj)
+        foreach (var (key, value) in obj)
         {
             if (SensitiveKeys.Contains(key))
             {
@@ -48,20 +60,63 @@ public static class AuditRedactor
             }
             else if (command is "pc.type" or "pc.clipboard_set" && key is "text")
             {
-                var len = value?.ToString().Length ?? 0;
+                var len = value is JsonValue tv && tv.TryGetValue<string>(out var ts) ? ts.Length : (value?.ToString().Length ?? 0);
                 copy[key] = $"<text:{len} chars>";
+            }
+            else if (command == "pc.batch" && key == "steps" && value is JsonArray stepArr && depth < 3)
+            {
+                var arr = new JsonArray();
+                foreach (var item in stepArr)
+                {
+                    if (item is JsonObject stepObj)
+                    {
+                        var stepCmd = stepObj["command"] is JsonValue cv && cv.TryGetValue<string>(out var cs) ? cs : "";
+                        var cleanStep = new JsonObject();
+                        foreach (var (sk, sv) in stepObj)
+                        {
+                            if (sk == "params" && sv is JsonObject sp)
+                                cleanStep[sk] = SanitizeObject(stepCmd, sp, depth + 1);
+                            else if (SensitiveKeys.Contains(sk))
+                                cleanStep[sk] = "<redacted>";
+                            else if (stepCmd is "pc.type" or "pc.clipboard_set" && sk is "text")
+                            {
+                                var len = sv is JsonValue tv2 && tv2.TryGetValue<string>(out var ts2) ? ts2.Length : (sv?.ToString().Length ?? 0);
+                                cleanStep[sk] = $"<text:{len} chars>";
+                            }
+                            else if (sv is JsonValue svv && svv.TryGetValue<string>(out var sstr))
+                                cleanStep[sk] = TrimScrub(sstr);
+                            else
+                                cleanStep[sk] = sv?.DeepClone();
+                        }
+                        arr.Add(cleanStep);
+                    }
+                    else
+                    {
+                        arr.Add(item?.DeepClone());
+                    }
+                }
+                copy[key] = arr;
+            }
+            else if (value is JsonObject nested && depth < 3)
+            {
+                copy[key] = SanitizeObject(command, nested, depth + 1);
             }
             else if (value is JsonValue v && v.TryGetValue<string>(out var s))
             {
-                var scrubbed = SecretPattern.Replace(s, "<redacted>");
-                copy[key] = scrubbed.Length > 160 ? scrubbed[..160] + "…" : scrubbed;
+                copy[key] = TrimScrub(s);
             }
             else
             {
                 copy[key] = value?.DeepClone();
             }
         }
-        return copy.ToJsonString(ReadableOptions);
+        return copy;
+    }
+
+    private static string TrimScrub(string s)
+    {
+        var scrubbed = SecretPattern.Replace(s, "<redacted>");
+        return scrubbed.Length > 160 ? scrubbed[..160] + "…" : scrubbed;
     }
 
     public static string ScrubText(string? input) =>

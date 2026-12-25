@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="MuseDive PC"
-        Width="390"
+        Width="400"
         SizeToContent="Height"
         ResizeMode="CanMinimize"
         WindowStartupLocation="CenterScreen"
@@ -13,7 +13,7 @@
             <DockPanel Margin="0,0,0,14">
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
                     <TextBlock Text="MuseDive PC" FontSize="17" FontWeight="Bold" Foreground="#18181B"/>
-                    <TextBlock x:Name="VersionText" Text="v0.1.0" FontSize="11.5" Foreground="#6C6C72" VerticalAlignment="Bottom" Margin="8,0,0,2"/>
+                    <TextBlock x:Name="VersionText" Text="v0.2.0" FontSize="11.5" Foreground="#6C6C72" VerticalAlignment="Bottom" Margin="8,0,0,2"/>
                 </StackPanel>
 
                 <Border DockPanel.Dock="Right" HorizontalAlignment="Right" Background="#FFFFFF" BorderBrush="#DADAD4" BorderThickness="1" CornerRadius="12" Padding="10,4">
@@ -25,7 +25,7 @@
             </DockPanel>
 
             <!-- Pairing row -->
-            <Border Background="#FFFFFF" BorderBrush="#DFDFDA" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,14">
+            <Border Background="#FFFFFF" BorderBrush="#DFDFDA" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Left">
                         <TextBlock Text="MUSE LINK" FontSize="10" FontWeight="Bold" Foreground="#7A7A82"/>
@@ -34,6 +34,22 @@
                     <Button x:Name="PairButton" DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center"
                             Content="Pair…" Padding="12,5" Background="#EFEFEC" BorderBrush="#CECEC8" FontSize="12" FontWeight="SemiBold"
                             Click="OnPairClick"/>
+                </DockPanel>
+            </Border>
+
+            <!-- Input Mode row (owner override) -->
+            <Border Background="#FFFFFF" BorderBrush="#DFDFDA" BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,14">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
+                        <TextBlock Text="CONTROL MODE" FontSize="10" FontWeight="Bold" Foreground="#7A7A82"/>
+                        <TextBlock x:Name="ModeHintText" Text="Background first · yields if you use same app" FontSize="11" Foreground="#5A5A62" Margin="0,1,8,0"/>
+                    </StackPanel>
+                    <ComboBox x:Name="InputModeCombo" DockPanel.Dock="Right" Width="168" Height="28" VerticalAlignment="Center"
+                              FontSize="11.5" SelectionChanged="OnInputModeChanged">
+                        <ComboBoxItem Tag="BackgroundFirst" Content="Background-first (Auto)"/>
+                        <ComboBoxItem Tag="BackgroundOnly" Content="Background only (Strict)"/>
+                        <ComboBoxItem Tag="ForegroundAllowed" Content="Foreground allowed"/>
+                    </ComboBox>
                 </DockPanel>
             </Border>
 
@@ -71,11 +87,12 @@
                         Click="OnEmergencyStopClick"/>
             </Grid>
 
-            <!-- Status / Last Command strip -->
+            <!-- Status / Last Command / Latency strip -->
             <Border Background="#E8E8E4" CornerRadius="8" Padding="10,8" Margin="0,0,0,14">
                 <StackPanel>
-                    <TextBlock x:Name="LastActivityText" Text="No remote commands yet." FontSize="11.5" Foreground="#3C3C42" TextTrimming="CharacterEllipsis"/>
-                    <TextBlock x:Name="HotkeyHintText" Text="Emergency Stop: Ctrl+Alt+Shift+Esc · Auto-pauses when you type or move the mouse"
+                    <TextBlock x:Name="LastActivityText" Text="No remote commands yet." FontSize="11.5" Foreground="#2C2C32" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="LatencySummaryText" Text="Latency: waiting for first command" FontSize="10.5" Foreground="#5A5A62" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                    <TextBlock x:Name="HotkeyHintText" Text="Emergency Stop: Ctrl+Alt+Shift+Esc · Free PC use stays uninterrupted"
                                FontSize="10.5" Foreground="#6A6A72" TextWrapping="Wrap" Margin="0,3,0,0"/>
                 </StackPanel>
             </Border>

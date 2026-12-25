@@ -37,6 +37,68 @@ public sealed record WindowInfo(
     bool Focused,
     bool Elevated);
 
+public sealed record WindowConflictInfo(
+    bool HasConflict,
+    string Scope,
+    int RetryAfterMs,
+    string ProcessName)
+{
+    public static readonly WindowConflictInfo None = new(false, "", 0, "");
+}
+
+public sealed record ActionExecutionResult(
+    bool Ok,
+    string Route,
+    bool Background,
+    bool FocusTouched,
+    bool CursorTouched,
+    bool Verified,
+    string? Code = null,
+    string? Reason = null,
+    string? Error = null,
+    string? Detail = null,
+    long? TargetHwnd = null,
+    long VerifyMs = 0)
+{
+    public static ActionExecutionResult Success(
+        string route,
+        bool background,
+        bool focusTouched,
+        bool cursorTouched,
+        bool verified = true,
+        string? detail = null,
+        long? targetHwnd = null,
+        long verifyMs = 0) =>
+        new(true, route, background, focusTouched, cursorTouched, verified, Detail: detail, TargetHwnd: targetHwnd, VerifyMs: verifyMs);
+
+    public static ActionExecutionResult UnsupportedInBackground(string reason, string? error = null, long? targetHwnd = null, long verifyMs = 0) =>
+        new(false, "none", Background: true, FocusTouched: false, CursorTouched: false, Verified: false,
+            Code: "unsupported_in_background", Reason: reason,
+            Error: error ?? $"unsupported_in_background: {reason}", TargetHwnd: targetHwnd, VerifyMs: verifyMs);
+
+    public static ActionExecutionResult Failure(
+        string error,
+        string route = "none",
+        bool background = false,
+        bool focusTouched = false,
+        bool cursorTouched = false,
+        string? code = null,
+        string? reason = null,
+        long? targetHwnd = null,
+        long verifyMs = 0) =>
+        new(false, route, background, focusTouched, cursorTouched, false,
+            Code: code, Reason: reason, Error: error, TargetHwnd: targetHwnd, VerifyMs: verifyMs);
+}
+
+public sealed record ScreenQueryOptions(
+    string? Query = null,
+    string? AutomationId = null,
+    string? ControlType = null,
+    bool InteractiveOnly = false,
+    string? RootRef = null,
+    int? MaxDepth = null,
+    bool ForceRefresh = false);
+
 public sealed record UiElementInfo(
     int Index,
     string Name,
@@ -49,7 +111,12 @@ public sealed record UiElementInfo(
     string? Value,
     bool? Checked,
     bool? Selected,
-    IReadOnlyList<string> Patterns);
+    IReadOnlyList<string> Patterns,
+    double? RangeMin = null,
+    double? RangeMax = null,
+    double? RangeValue = null,
+    long? NativeHwnd = null,
+    string? Ref = null);
 
 public sealed record ScreenTreeResult(
     long? Hwnd,
@@ -58,7 +125,16 @@ public sealed record ScreenTreeResult(
     bool Elevated,
     RectPx VirtualBoundsPx,
     IReadOnlyList<UiElementInfo> Elements,
-    bool Truncated);
+    bool Truncated,
+    bool FromCache = false,
+    long WalkMs = 0);
+
+public sealed record ScreenshotOptions(
+    RectPx? WindowCrop = null,
+    string? AroundRef = null,
+    int AroundPaddingPx = 24,
+    bool IfChanged = false,
+    string? SinceHash = null);
 
 public sealed record ScreenshotResult(
     bool Ok,
@@ -66,7 +142,49 @@ public sealed record ScreenshotResult(
     int Width,
     int Height,
     RectPx CapturedBoundsPx,
+    string? Error = null,
+    string Route = "copy_from_screen",
+    bool Background = false,
+    bool FocusTouched = false,
+    bool CursorTouched = false,
+    string? Hash = null,
+    bool Unchanged = false);
+
+public sealed record WaitForRequest(
+    string Kind,
+    long? Hwnd = null,
+    string? TitleContains = null,
+    string? Process = null,
+    string? State = null,
+    string? NameContains = null,
+    string? AutomationId = null,
+    string? ControlType = null,
+    string? ElementRef = null,
+    string? Contains = null,
+    string? ChangedFrom = null,
+    bool Absent = false,
+    int TimeoutMs = 5_000);
+
+public sealed record WaitForResult(
+    bool Ok,
+    bool Matched,
+    long ElapsedMs,
+    string Route,
+    bool TimedOut = false,
+    long? Hwnd = null,
+    string? Title = null,
+    string? ProcessName = null,
+    UiElementInfo? Element = null,
+    string? Value = null,
+    string? Code = null,
     string? Error = null);
+
+public sealed record LatencyStats(
+    int SampleCount,
+    long P50Ms,
+    long P95Ms,
+    string? SlowestCommand,
+    long SlowestMs);
 
 public sealed record AppEntry(string Name, string LaunchTarget, string Source);
 

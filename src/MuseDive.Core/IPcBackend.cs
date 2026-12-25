@@ -11,16 +11,87 @@ public interface IPcBackend
     bool IsSecureDesktopActive { get; }
     bool IsHumanActivityPaused(out int remainingMs);
     WindowInfo? GetForegroundWindow();
+    WindowInfo? GetWindowByHandle(long hwnd);
     bool IsSelfWindow(long hwnd);
+
+    /// <summary>Checks whether the owner is currently using or recently touched the target window/app.</summary>
+    WindowConflictInfo CheckWindowConflict(long hwnd, string? processName, bool yieldOnSameApp);
+
+    /// <summary>
+    /// Tracks an in-flight background target so genuine human input or focus switch onto the same window/app
+    /// immediately cancels the CancellationTokenSource instead of fighting the owner.
+    /// </summary>
+    IDisposable BeginBackgroundTarget(long hwnd, string? processName, bool yieldOnSameApp, CancellationTokenSource cancelOnConflict);
+
+    void InvalidateWindowCache(long hwnd);
 
     Task<IReadOnlyList<MonitorInfo>> GetMonitorsAsync(CancellationToken ct = default);
     Task<IReadOnlyList<WindowInfo>> GetWindowsAsync(CancellationToken ct = default);
     Task<(bool Ok, string? Error)> ControlWindowAsync(long hwnd, string action, int? x, int? y, int? width, int? height, CancellationToken ct = default);
 
-    Task<ScreenTreeResult> ReadScreenTreeAsync(long? hwnd, int maxNodes, CancellationToken ct = default);
-    Task<(bool Ok, string Method, string? Error)> InvokeUiElementAsync(long hwnd, int elementIndex, string action, string? textValue, CancellationToken ct = default);
+    Task<ScreenTreeResult> ReadScreenTreeAsync(
+        long? hwnd,
+        int maxNodes,
+        ScreenQueryOptions? query = null,
+        CancellationToken ct = default);
 
-    Task<ScreenshotResult> CaptureScreenshotAsync(string mode, string? monitorId, long? hwnd, RectPx? region, int maxSide, int qualityPercent, CancellationToken ct = default);
+    Task<ActionExecutionResult> InvokeUiElementAsync(
+        long hwnd,
+        int? elementIndex,
+        string? elementRef,
+        string action,
+        string? textValue,
+        double? rangeValue = null,
+        int? deltaY = null,
+        int? deltaX = null,
+        CancellationToken ct = default);
+
+    Task<ActionExecutionResult> BackgroundClickAsync(
+        long hwnd,
+        int? elementIndex,
+        string? elementRef,
+        int? x,
+        int? y,
+        string button,
+        int clicks,
+        string? action = null,
+        double? rangeValue = null,
+        CancellationToken ct = default);
+
+    Task<ActionExecutionResult> BackgroundTypeAsync(
+        long hwnd,
+        int? elementIndex,
+        string? elementRef,
+        string text,
+        bool pressEnter,
+        bool clearFirst,
+        CancellationToken ct = default);
+
+    Task<ActionExecutionResult> BackgroundKeyAsync(long hwnd, string keySpec, CancellationToken ct = default);
+
+    Task<ActionExecutionResult> BackgroundScrollAsync(
+        long hwnd,
+        int? elementIndex,
+        string? elementRef,
+        int? x,
+        int? y,
+        int deltaY,
+        int deltaX,
+        CancellationToken ct = default);
+
+    Task<ActionExecutionResult> OpenAppBackgroundAsync(string nameOrPath, CancellationToken ct = default);
+
+    Task<WaitForResult> WaitForAsync(WaitForRequest request, CancellationToken ct = default);
+
+    Task<ScreenshotResult> CaptureScreenshotAsync(
+        string mode,
+        string? monitorId,
+        long? hwnd,
+        RectPx? region,
+        int maxSide,
+        int qualityPercent,
+        ScreenshotOptions? options = null,
+        CancellationToken ct = default);
 
     Task<(bool Ok, string? Error)> ClickAsync(int x, int y, string button, int clicks, IReadOnlyList<string> modifiers, CancellationToken ct = default);
     Task<(bool Ok, string? Error)> DragAsync(int fromX, int fromY, int toX, int toY, string button, int durationMs, CancellationToken ct = default);

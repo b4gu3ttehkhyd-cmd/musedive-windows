@@ -19,9 +19,11 @@ public sealed record HostStatusSnapshot(
     bool IsPausedByUser,
     bool IsHumanActivityPaused,
     int HumanCooldownRemainingMs,
+    InputModePolicy InputMode,
     string StatusText,
     TrayLampState Lamp,
-    string LastActivityText);
+    string LastActivityText,
+    string LatencySummary);
 
 /// <summary>
 /// Central application controller owning the encrypted pairing store, policy config, audit log,
@@ -47,6 +49,8 @@ public sealed class ControllerHost : IDisposable
     private volatile bool _isPausedByUser;
     private string _statusText = "Stopped";
     private string _lastActivityText = "No remote commands yet.";
+    private string? _yieldBannerText;
+    private long _yieldBannerUntilTickMs;
     private bool _disposed;
 
     public string AppDataDirectory { get; }
@@ -66,7 +70,7 @@ public sealed class ControllerHost : IDisposable
     public ControllerHost(Func<PowerConfirmRequest, CancellationToken, Task<bool>> confirmUi)
     {
         _confirmUi = confirmUi;
-        AppVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.1.0";
+        AppVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.2.0";
         AppDataDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "MuseDive");
@@ -83,6 +87,7 @@ public sealed class ControllerHost : IDisposable
         Backend = new WindowsPcBackend(AppDataDirectory, () => ConfigStore.Current, _confirmUi);
         CursorOverlay = new CursorOverlayWindow(Backend.Windows);
 
+        // CursorOverlay only flashes on true foreground SendInput pointer actions (cursor_touched = true).
         Backend.Input.PointerVisual += (x, y, kind) =>
         {
             if (ConfigStore.Current.ShowCursorIndicator)
@@ -102,7 +107,8 @@ public sealed class ControllerHost : IDisposable
             isPausedByUser: () => _isPausedByUser,
             uploadFile: UploadToVmAsync,
             appVersion: AppVersion,
-            onCommandActivity: OnRemoteCommandStarted);
+            onCommandActivity: OnRemoteCommandStarted,
+            onConflictYield: OnConflictYield);
 
         _resilience = new ConnectionResilienceMonitor(
             onSuspend: () =>
@@ -117,24 +123,39 @@ public sealed class ControllerHost : IDisposable
 
         AuditLog.EntryAdded += entry =>
         {
-            _lastActivityText = $"{entry.TimestampUtc.ToLocalTime():HH:mm:ss} · {entry.Command} · {entry.Outcome} ({entry.DurationMs} ms)";
+            var routeTag = string.IsNullOrEmpty(entry.Route) ? "" : $" [{entry.Route}]";
+            _lastActivityText = $"{entry.TimestampUtc.ToLocalTime():HH:mm:ss} · {entry.Command}{routeTag} · {entry.Outcome} ({entry.DurationMs} ms)";
             RaiseStatusChanged();
         };
 
+        ConfigStore.ConfigChanged += _ => RaiseStatusChanged();
+
         // Keep Registry auto-start in sync with persisted config.
         AutoStartAndRecovery.SetStartWithWindows(ConfigStore.Current.StartWithWindows);
+    }
+
+    public void SetInputMode(InputModePolicy mode)
+    {
+        ConfigStore.Update(cfg => cfg.DefaultInputMode = mode);
+        RaiseStatusChanged();
     }
 
     public HostStatusSnapshot GetSnapshot()
     {
         var rec = PairingStore.Load();
         var paired = rec is not null;
+        var mode = ConfigStore.Current.DefaultInputMode;
         var humanPaused = Backend.IsHumanActivityPaused(out var remMs);
+        var hasYieldBanner = _yieldBannerText is not null && Environment.TickCount64 < Volatile.Read(ref _yieldBannerUntilTickMs);
+
+        // In BackgroundFirst / BackgroundOnly, Jeffrey typing or moving the mouse in another app
+        // does NOT pause Tofu's background work, so keep the lamp green!
+        var showFgAutoPause = humanPaused && mode == InputModePolicy.ForegroundAllowed;
 
         TrayLampState lamp;
         if (!paired || !_isRunning) lamp = TrayLampState.Stopped;
         else if (_isPausedByUser) lamp = TrayLampState.Paused;
-        else if (!_isConnected || humanPaused) lamp = TrayLampState.Connecting;
+        else if (!_isConnected || showFgAutoPause) lamp = TrayLampState.Connecting;
         else lamp = TrayLampState.Connected;
 
         var statusLine = !paired
@@ -143,9 +164,16 @@ public sealed class ControllerHost : IDisposable
                 ? "Stopped"
                 : _isPausedByUser
                     ? "Paused by you"
-                    : humanPaused
-                        ? $"Auto-paused (you're active · {Math.Ceiling(remMs / 1000.0)}s)"
-                        : _statusText;
+                    : hasYieldBanner
+                        ? _yieldBannerText!
+                        : showFgAutoPause
+                            ? $"Auto-paused (you're active · {Math.Ceiling(remMs / 1000.0)}s)"
+                            : _statusText;
+
+        var stats = _dispatcher.GetLatencyStats();
+        var latencyText = stats.SampleCount == 0
+            ? "Latency: waiting for first command"
+            : $"Latency ({stats.SampleCount}): p50 {stats.P50Ms} ms · p95 {stats.P95Ms} ms · slowest {stats.SlowestCommand} ({stats.SlowestMs} ms)";
 
         return new HostStatusSnapshot(
             IsPaired: paired,
@@ -155,9 +183,11 @@ public sealed class ControllerHost : IDisposable
             IsPausedByUser: _isPausedByUser,
             IsHumanActivityPaused: humanPaused,
             HumanCooldownRemainingMs: remMs,
+            InputMode: mode,
             StatusText: statusLine,
             Lamp: lamp,
-            LastActivityText: _lastActivityText);
+            LastActivityText: _lastActivityText,
+            LatencySummary: latencyText);
     }
 
     public bool Start()
@@ -291,8 +321,12 @@ public sealed class ControllerHost : IDisposable
         RaiseStatusChanged();
     }
 
-    public void NotifyPairingUpdated()
+    public void NotifyPairingUpdated() => RaiseStatusChanged();
+
+    private void OnConflictYield(string targetApp)
     {
+        _yieldBannerText = $"Yielded on {targetApp} (you're using it)";
+        Volatile.Write(ref _yieldBannerUntilTickMs, Environment.TickCount64 + 4_000);
         RaiseStatusChanged();
     }
 
@@ -412,7 +446,7 @@ public sealed class ControllerHost : IDisposable
     {
         if (_disposed) return;
         var snap = GetSnapshot();
-        Tray?.UpdateStatus(snap.Lamp, snap.StatusText, snap.IsRunning, snap.IsPausedByUser);
+        Tray?.UpdateStatus(snap.Lamp, snap.StatusText, snap.IsRunning, snap.IsPausedByUser, snap.InputMode);
         StatusChanged?.Invoke(snap);
     }
 

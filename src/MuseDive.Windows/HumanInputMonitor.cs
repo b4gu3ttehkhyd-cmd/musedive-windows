@@ -1,6 +1,8 @@
 // Copyright 2026 MuseDive
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using MuseDive.Core;
 using MuseDive.Windows.Native;
@@ -8,22 +10,54 @@ using MuseDive.Windows.Native;
 namespace MuseDive.Windows;
 
 /// <summary>
-/// Low-level WH_MOUSE_LL and WH_KEYBOARD_LL hook thread that:
-/// 1) Detects genuine human typing/mouse input (strictly ignoring injected / MuseDive-tagged events)
-///    to auto-pause remote commands while Jeffrey is actively using his laptop.
-/// 2) Fires the global Emergency Stop hotkey immediately even while a command is running.
-/// 3) Tracks LastGenuineHumanClickTickMs so local confirmation dialogs reject spoofed clicks.
+/// Low-level WH_MOUSE_LL, WH_KEYBOARD_LL, and EVENT_SYSTEM_FOREGROUND hook thread that:
+/// 1) Tracks global genuine human activity for foreground SendInput auto-pause (ignoring injected/InputTag events).
+/// 2) Tracks per-window and per-app genuine human activity + focus switches so background actions yield
+///    immediately whenever Jeffrey starts using the same window or app Tofu is targeting, while letting
+///    him freely use any other window without pausing Tofu.
+/// 3) Fires the global Emergency Stop hotkey immediately.
+/// 4) Records LastGenuineHumanInputTickMs for confirmation dialog anti-spoofing.
 /// </summary>
 public sealed class HumanInputMonitor : IDisposable
 {
+    private sealed class ActiveBackgroundTarget(
+        long hwnd,
+        string normProc,
+        bool yieldOnSameApp,
+        CancellationTokenSource cts)
+    {
+        public long Hwnd { get; } = hwnd;
+        public string NormProc { get; } = normProc;
+        public bool YieldOnSameApp { get; } = yieldOnSameApp;
+        public CancellationTokenSource Cts { get; } = cts;
+    }
+
+    private sealed class TargetRegistration(HumanInputMonitor owner, ActiveBackgroundTarget target) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                owner.UnregisterBackgroundTarget(target);
+        }
+    }
+
     private readonly UIntPtr _ignoreTag;
     private readonly Func<UserPolicyConfig> _getPolicy;
     private readonly Win32.LowLevelHookProc _mouseProc;
     private readonly Win32.LowLevelHookProc _keyProc;
+    private readonly Win32.WinEventDelegate _fgEventProc;
     private readonly Thread _hookThread;
+
+    private readonly ConcurrentDictionary<long, long> _humanHwndTicks = new();
+    private readonly ConcurrentDictionary<string, long> _humanProcTicks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _targetsLock = new();
+    private readonly List<ActiveBackgroundTarget> _activeTargets = [];
+
     private uint _hookThreadId;
     private IntPtr _mouseHook;
     private IntPtr _keyHook;
+    private IntPtr _fgEventHook;
     private volatile bool _disposed;
 
     private long _lastHumanActivityTickMs;
@@ -41,6 +75,7 @@ public sealed class HumanInputMonitor : IDisposable
         _getPolicy = getPolicy;
         _mouseProc = MouseHookCallback;
         _keyProc = KeyboardHookCallback;
+        _fgEventProc = ForegroundChangedCallback;
 
         _hookThread = new Thread(RunMessageLoop)
         {
@@ -77,6 +112,69 @@ public sealed class HumanInputMonitor : IDisposable
         return false;
     }
 
+    public WindowConflictInfo CheckWindowConflict(long targetHwnd, string? targetProc, bool yieldOnSameApp)
+    {
+        var policy = _getPolicy();
+        var cooldown = Math.Clamp(policy.HumanInputPauseCooldownMs, 500, 60_000);
+        var now = Environment.TickCount64;
+        var normTargetProc = string.IsNullOrWhiteSpace(targetProc)
+            ? GetNormalizedProcessForHwnd((IntPtr)targetHwnd)
+            : UserPolicyConfig.NormalizeProcessName(targetProc);
+
+        // 1. Check current foreground window immediately.
+        var fg = Win32.GetForegroundWindow();
+        if (fg != IntPtr.Zero)
+        {
+            if (fg.ToInt64() == targetHwnd)
+                return new WindowConflictInfo(true, "same_window", cooldown, normTargetProc);
+
+            if (yieldOnSameApp && !string.IsNullOrEmpty(normTargetProc))
+            {
+                var fgProc = GetNormalizedProcessForHwnd(fg);
+                if (!string.IsNullOrEmpty(fgProc) && fgProc.Equals(normTargetProc, StringComparison.OrdinalIgnoreCase))
+                    return new WindowConflictInfo(true, "same_app", cooldown, normTargetProc);
+            }
+        }
+
+        // 2. Check recent genuine human interaction on this exact window.
+        if (_humanHwndTicks.TryGetValue(targetHwnd, out var lastHwndTick))
+        {
+            var elapsed = now - lastHwndTick;
+            if (elapsed < cooldown)
+                return new WindowConflictInfo(true, "same_window", (int)(cooldown - elapsed), normTargetProc);
+        }
+
+        // 3. Check recent genuine human interaction on the same app (default enabled).
+        if (yieldOnSameApp && !string.IsNullOrEmpty(normTargetProc) &&
+            _humanProcTicks.TryGetValue(normTargetProc, out var lastProcTick))
+        {
+            var elapsed = now - lastProcTick;
+            if (elapsed < cooldown)
+                return new WindowConflictInfo(true, "same_app", (int)(cooldown - elapsed), normTargetProc);
+        }
+
+        return WindowConflictInfo.None;
+    }
+
+    public IDisposable BeginBackgroundTarget(
+        long hwnd,
+        string? processName,
+        bool yieldOnSameApp,
+        CancellationTokenSource cancelOnConflict)
+    {
+        var normProc = string.IsNullOrWhiteSpace(processName)
+            ? GetNormalizedProcessForHwnd((IntPtr)hwnd)
+            : UserPolicyConfig.NormalizeProcessName(processName);
+        var target = new ActiveBackgroundTarget(hwnd, normProc, yieldOnSameApp, cancelOnConflict);
+        lock (_targetsLock) _activeTargets.Add(target);
+        return new TargetRegistration(this, target);
+    }
+
+    private void UnregisterBackgroundTarget(ActiveBackgroundTarget target)
+    {
+        lock (_targetsLock) _activeTargets.Remove(target);
+    }
+
     public bool HadGenuineHumanClickOrKeyWithin(int windowMs)
     {
         var last = Volatile.Read(ref _lastGenuineClickOrKeyTickMs);
@@ -90,14 +188,38 @@ public sealed class HumanInputMonitor : IDisposable
         _hookThreadId = Win32.GetCurrentThreadId();
         _mouseHook = Win32.SetWindowsHookExW(Win32.WH_MOUSE_LL, _mouseProc, IntPtr.Zero, 0);
         _keyHook = Win32.SetWindowsHookExW(Win32.WH_KEYBOARD_LL, _keyProc, IntPtr.Zero, 0);
+        _fgEventHook = Win32.SetWinEventHook(
+            Win32.EVENT_SYSTEM_FOREGROUND,
+            Win32.EVENT_SYSTEM_FOREGROUND,
+            IntPtr.Zero,
+            _fgEventProc,
+            0,
+            0,
+            Win32.WINEVENT_OUTOFCONTEXT | Win32.WINEVENT_SKIPOWNPROCESS);
 
         while (!_disposed && Win32.GetMessageW(out _, IntPtr.Zero, 0, 0) > 0)
         {
-            // Message pump keeps low-level hooks responsive.
+            // Message pump keeps low-level hooks and WinEventHook responsive.
         }
 
+        if (_fgEventHook != IntPtr.Zero) { Win32.UnhookWinEvent(_fgEventHook); _fgEventHook = IntPtr.Zero; }
         if (_mouseHook != IntPtr.Zero) { Win32.UnhookWindowsHookEx(_mouseHook); _mouseHook = IntPtr.Zero; }
         if (_keyHook != IntPtr.Zero) { Win32.UnhookWindowsHookEx(_keyHook); _keyHook = IntPtr.Zero; }
+    }
+
+    private void ForegroundChangedCallback(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime)
+    {
+        if (_disposed || hwnd == IntPtr.Zero) return;
+        var root = Win32.GetAncestor(hwnd, Win32.GA_ROOT);
+        var effective = root != IntPtr.Zero ? root : hwnd;
+        RecordHumanWindowTouchAsync(effective);
     }
 
     private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -110,11 +232,13 @@ public sealed class HumanInputMonitor : IDisposable
             if (!isInjected)
             {
                 var msg = wParam.ToInt32();
-                if (msg is Win32.WM_LBUTTONDOWN or Win32.WM_RBUTTONDOWN or Win32.WM_MBUTTONDOWN or Win32.WM_MOUSEWHEEL)
+                if (msg is Win32.WM_LBUTTONDOWN or Win32.WM_RBUTTONDOWN or Win32.WM_MBUTTONDOWN or Win32.WM_MOUSEWHEEL or Win32.WM_MOUSEHWHEEL)
                 {
                     _anchorX = info.pt.X;
                     _anchorY = info.pt.Y;
                     MarkHumanActivity(isClickOrKey: true);
+                    var pt = info.pt;
+                    ThreadPool.QueueUserWorkItem(_ => RecordHumanClickOrScrollWindow(pt));
                 }
                 else if (msg == Win32.WM_MOUSEMOVE)
                 {
@@ -153,6 +277,9 @@ public sealed class HumanInputMonitor : IDisposable
                 if (!isInjected)
                 {
                     MarkHumanActivity(isClickOrKey: true);
+                    var fg = Win32.GetForegroundWindow();
+                    if (fg != IntPtr.Zero) RecordHumanWindowTouchAsync(fg);
+
                     if (MatchesEmergencyHotkey((ushort)info.vkCode, _getPolicy().EmergencyStopHotkey))
                     {
                         var now = Environment.TickCount64;
@@ -168,6 +295,55 @@ public sealed class HumanInputMonitor : IDisposable
         return Win32.CallNextHookEx(_keyHook, nCode, wParam, lParam);
     }
 
+    private void RecordHumanClickOrScrollWindow(Win32.POINT pt)
+    {
+        var hit = Win32.WindowFromPoint(pt);
+        if (hit != IntPtr.Zero)
+        {
+            var root = Win32.GetAncestor(hit, Win32.GA_ROOT);
+            RecordHumanWindowTouch(root != IntPtr.Zero ? root : hit);
+        }
+        var fg = Win32.GetForegroundWindow();
+        if (fg != IntPtr.Zero) RecordHumanWindowTouch(fg);
+    }
+
+    private void RecordHumanWindowTouchAsync(IntPtr hwnd) =>
+        ThreadPool.QueueUserWorkItem(_ => RecordHumanWindowTouch(hwnd));
+
+    private void RecordHumanWindowTouch(IntPtr hwnd)
+    {
+        var now = Environment.TickCount64;
+        var hwndLong = hwnd.ToInt64();
+        _humanHwndTicks[hwndLong] = now;
+        var normProc = GetNormalizedProcessForHwnd(hwnd);
+        if (!string.IsNullOrEmpty(normProc))
+            _humanProcTicks[normProc] = now;
+
+        // Cancel any in-flight background action targeting this exact window or same app immediately!
+        List<CancellationTokenSource>? toCancel = null;
+        lock (_targetsLock)
+        {
+            foreach (var t in _activeTargets)
+            {
+                var matchesWindow = t.Hwnd == hwndLong;
+                var matchesApp = t.YieldOnSameApp && !string.IsNullOrEmpty(t.NormProc) &&
+                                 t.NormProc.Equals(normProc, StringComparison.OrdinalIgnoreCase);
+                if (matchesWindow || matchesApp)
+                {
+                    toCancel ??= [];
+                    toCancel.Add(t.Cts);
+                }
+            }
+        }
+        if (toCancel is not null)
+        {
+            foreach (var cts in toCancel)
+            {
+                try { cts.Cancel(); } catch { }
+            }
+        }
+    }
+
     private void MarkHumanActivity(bool isClickOrKey)
     {
         var now = Environment.TickCount64;
@@ -176,6 +352,22 @@ public sealed class HumanInputMonitor : IDisposable
         if (isClickOrKey) Volatile.Write(ref _lastGenuineClickOrKeyTickMs, now);
         if (now - prev > 500)
             ThreadPool.QueueUserWorkItem(_ => HumanActivityDetected?.Invoke());
+    }
+
+    private static string GetNormalizedProcessForHwnd(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return "";
+        Win32.GetWindowThreadProcessId(hwnd, out var pid);
+        if (pid == 0) return "";
+        try
+        {
+            using var p = Process.GetProcessById((int)pid);
+            return UserPolicyConfig.NormalizeProcessName(p.ProcessName);
+        }
+        catch
+        {
+            return "";
+        }
     }
 
     private static bool MatchesEmergencyHotkey(ushort pressedVk, string hotkeySpec)

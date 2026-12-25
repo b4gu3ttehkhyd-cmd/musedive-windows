@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using MuseDive.Core;
 
 namespace MuseDive.App;
 
@@ -17,7 +18,7 @@ public enum TrayLampState
 }
 
 /// <summary>
-/// System tray icon with live color status lamp, quick Start/Stop/Pause/Emergency-Stop menu,
+/// System tray icon with live color status lamp, quick Input Mode switcher, Start/Stop/Pause/Emergency-Stop menu,
 /// and rate-limited Windows notifications.
 /// </summary>
 public sealed class TrayIconController : IDisposable
@@ -25,6 +26,9 @@ public sealed class TrayIconController : IDisposable
     private readonly NotifyIcon _notifyIcon;
     private readonly ToolStripMenuItem _startStopItem;
     private readonly ToolStripMenuItem _pauseItem;
+    private readonly ToolStripMenuItem _modeBgFirstItem;
+    private readonly ToolStripMenuItem _modeBgOnlyItem;
+    private readonly ToolStripMenuItem _modeFgAllowedItem;
     private readonly Dictionary<TrayLampState, Icon> _icons = new();
     private long _lastNotifyTickMs;
     private bool _disposed;
@@ -37,6 +41,7 @@ public sealed class TrayIconController : IDisposable
         Action onStartStop,
         Action onTogglePause,
         Action onEmergencyStop,
+        Action<InputModePolicy> onSetInputMode,
         Action onOpenPairing,
         Action onOpenSettings,
         Action onExit)
@@ -55,6 +60,14 @@ public sealed class TrayIconController : IDisposable
         menu.Items.Add(_startStopItem);
         menu.Items.Add(_pauseItem);
         menu.Items.Add("Emergency Stop", null, (_, _) => onEmergencyStop());
+
+        var modeMenu = new ToolStripMenuItem("Input Mode");
+        _modeBgFirstItem = new ToolStripMenuItem("Background-first (Auto)", null, (_, _) => onSetInputMode(InputModePolicy.BackgroundFirst));
+        _modeBgOnlyItem = new ToolStripMenuItem("Background only (Strict)", null, (_, _) => onSetInputMode(InputModePolicy.BackgroundOnly));
+        _modeFgAllowedItem = new ToolStripMenuItem("Foreground allowed", null, (_, _) => onSetInputMode(InputModePolicy.ForegroundAllowed));
+        modeMenu.DropDownItems.AddRange([_modeBgFirstItem, _modeBgOnlyItem, _modeFgAllowedItem]);
+        menu.Items.Add(modeMenu);
+
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Pair with Muse…", null, (_, _) => onOpenPairing());
         menu.Items.Add("Settings && Audit Log…", null, (_, _) => onOpenSettings());
@@ -71,7 +84,7 @@ public sealed class TrayIconController : IDisposable
         _notifyIcon.DoubleClick += (_, _) => onOpen();
     }
 
-    public void UpdateStatus(TrayLampState state, string statusLine, bool isRunning, bool isPaused)
+    public void UpdateStatus(TrayLampState state, string statusLine, bool isRunning, bool isPaused, InputModePolicy inputMode)
     {
         if (_disposed) return;
         _notifyIcon.Icon = _icons[state];
@@ -80,6 +93,10 @@ public sealed class TrayIconController : IDisposable
         _startStopItem.Text = isRunning ? "Stop" : "Start";
         _pauseItem.Text = isPaused ? "Resume" : "Pause";
         _pauseItem.Enabled = isRunning;
+
+        _modeBgFirstItem.Checked = inputMode == InputModePolicy.BackgroundFirst;
+        _modeBgOnlyItem.Checked = inputMode == InputModePolicy.BackgroundOnly;
+        _modeFgAllowedItem.Checked = inputMode == InputModePolicy.ForegroundAllowed;
     }
 
     public void ShowNotification(string title, string message, ToolTipIcon icon = ToolTipIcon.Info, bool bypassRateLimit = false)

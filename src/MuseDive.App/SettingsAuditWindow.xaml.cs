@@ -17,10 +17,11 @@ public partial class SettingsAuditWindow : Window
     public sealed record AuditRow(
         string Time,
         string Command,
-        string Tier,
+        string Route,
         string ActiveApp,
         string Outcome,
         long DurationMs,
+        string Stages,
         string Params);
 
     private readonly ControllerHost _host;
@@ -32,6 +33,7 @@ public partial class SettingsAuditWindow : Window
         InitializeComponent();
         _host = host;
 
+        DefaultInputModeBox.ItemsSource = Enum.GetValues<InputModePolicy>();
         var decisions = Enum.GetValues<CapabilityDecision>();
         ClipboardReadBox.ItemsSource = decisions;
         FileOpenBox.ItemsSource = decisions;
@@ -59,6 +61,8 @@ public partial class SettingsAuditWindow : Window
     private void LoadAllFromState()
     {
         var cfg = _host.ConfigStore.Current;
+        DefaultInputModeBox.SelectedItem = cfg.DefaultInputMode;
+        YieldOnSameAppCheck.IsChecked = cfg.YieldOnSameApp;
         ClipboardReadBox.SelectedItem = cfg.ClipboardReadPolicy;
         FileOpenBox.SelectedItem = cfg.FileOpenPolicy;
         DownloadsBox.SelectedItem = cfg.DownloadsPolicy;
@@ -134,14 +138,21 @@ public partial class SettingsAuditWindow : Window
         });
     }
 
-    private static AuditRow ToRow(AuditEntry e) => new(
-        Time: e.TimestampUtc.ToLocalTime().ToString("HH:mm:ss"),
-        Command: e.Command,
-        Tier: e.Tier,
-        ActiveApp: e.TargetProcess,
-        Outcome: string.IsNullOrEmpty(e.Detail) ? e.Outcome : $"{e.Outcome}: {e.Detail}",
-        DurationMs: e.DurationMs,
-        Params: e.SanitizedParams);
+    private static AuditRow ToRow(AuditEntry e)
+    {
+        var modeTag = e.Background == true ? "bg:" : e.Background == false ? "fg:" : "";
+        var route = string.IsNullOrEmpty(e.Route) ? "-" : $"{modeTag}{e.Route}";
+        var stages = $"{e.GateMs}/{e.ExecMs}/{e.VerifyMs}/{e.UploadMs}";
+        return new AuditRow(
+            Time: e.TimestampUtc.ToLocalTime().ToString("HH:mm:ss"),
+            Command: e.Command,
+            Route: route,
+            ActiveApp: e.TargetProcess,
+            Outcome: string.IsNullOrEmpty(e.Detail) ? e.Outcome : $"{e.Outcome}: {e.Detail}",
+            DurationMs: e.DurationMs,
+            Stages: stages,
+            Params: e.SanitizedParams);
+    }
 
     private void OnSaveGeneralClick(object sender, RoutedEventArgs e)
     {
@@ -154,6 +165,9 @@ public partial class SettingsAuditWindow : Window
 
         _host.ConfigStore.Update(cfg =>
         {
+            if (DefaultInputModeBox.SelectedItem is InputModePolicy mode) cfg.DefaultInputMode = mode;
+            cfg.YieldOnSameApp = YieldOnSameAppCheck.IsChecked == true;
+
             if (ClipboardReadBox.SelectedItem is CapabilityDecision c1) cfg.ClipboardReadPolicy = c1;
             if (FileOpenBox.SelectedItem is CapabilityDecision c2) cfg.FileOpenPolicy = c2;
             if (DownloadsBox.SelectedItem is CapabilityDecision c3) cfg.DownloadsPolicy = c3;

@@ -3,9 +3,11 @@
 
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using MuseDive.Core;
 using WpfColor = System.Windows.Media.Color;
 
 namespace MuseDive.App;
@@ -16,6 +18,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _uiRefreshTimer;
     private IntPtr _hwnd;
     private bool _allowRealClose;
+    private bool _suppressModeChange;
 
     public MainWindow(ControllerHost host)
     {
@@ -25,7 +28,7 @@ public partial class MainWindow : Window
 
         _host.StatusChanged += snap => Dispatcher.BeginInvoke(() => ApplySnapshot(snap));
 
-        // Keeps human-activity auto-pause countdown fresh while visible.
+        // Keeps human-activity / conflict-yield banner fresh while visible.
         _uiRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _uiRefreshTimer.Tick += (_, _) =>
         {
@@ -93,6 +96,32 @@ public partial class MainWindow : Window
             : "Not paired with Muse yet";
         PairButton.Content = snap.IsPaired ? "Re-Pair…" : "Pair…";
 
+        _suppressModeChange = true;
+        try
+        {
+            var tag = snap.InputMode.ToString();
+            foreach (ComboBoxItem item in InputModeCombo.Items)
+            {
+                if (string.Equals(item.Tag as string, tag, StringComparison.Ordinal))
+                {
+                    if (!ReferenceEquals(InputModeCombo.SelectedItem, item))
+                        InputModeCombo.SelectedItem = item;
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            _suppressModeChange = false;
+        }
+
+        ModeHintText.Text = snap.InputMode switch
+        {
+            InputModePolicy.BackgroundOnly => "Strict: never touches mouse/focus/clipboard",
+            InputModePolicy.ForegroundAllowed => "Foreground allowed when you're idle",
+            _ => "Background first · yields if you use same app",
+        };
+
         StartStopButton.Content = snap.IsRunning ? "Stop" : "Start";
         StartStopButton.Background = new SolidColorBrush(
             snap.IsRunning ? WpfColor.FromRgb(240, 58, 46) : WpfColor.FromRgb(255, 91, 20));
@@ -101,8 +130,20 @@ public partial class MainWindow : Window
         PauseButton.Content = snap.IsPausedByUser ? "Resume" : "Pause";
 
         LastActivityText.Text = snap.LastActivityText;
+        LatencySummaryText.Text = snap.LatencySummary;
         var hotkey = _host.ConfigStore.Current.EmergencyStopHotkey;
-        HotkeyHintText.Text = $"Emergency Stop: {hotkey} · Auto-pauses when you type or move the mouse";
+        HotkeyHintText.Text = $"Emergency Stop: {hotkey} · Background work runs while you use other apps";
+    }
+
+    private void OnInputModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressModeChange) return;
+        if (InputModeCombo.SelectedItem is ComboBoxItem item &&
+            item.Tag is string tag &&
+            Enum.TryParse<InputModePolicy>(tag, out var parsed))
+        {
+            _host.SetInputMode(parsed);
+        }
     }
 
     private void OnStartStopClick(object sender, RoutedEventArgs e)

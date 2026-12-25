@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using MuseDive.Core;
 using MuseDive.Windows.Native;
@@ -9,8 +10,8 @@ using MuseDive.Windows.Native;
 namespace MuseDive.Windows;
 
 /// <summary>
-/// Discovers installed Start Menu / App Paths / system apps, opens them without UAC bypass,
-/// and lists running processes with elevation status.
+/// Discovers installed Start Menu / App Paths / system apps, opens them without UAC bypass
+/// (supporting non-activating background launch with honest focus-steal detection), and lists processes.
 /// </summary>
 public sealed class AppAndProcessManager(Func<UserPolicyConfig> getPolicy)
 {
@@ -28,13 +29,58 @@ public sealed class AppAndProcessManager(Func<UserPolicyConfig> getPolicy)
     ];
 
     public Task<IReadOnlyList<AppEntry>> ListInstalledAppsAsync(string? filter, CancellationToken ct) =>
-        Task.Run(() => ListInstalledAppsSync(filter), ct);
+        LowPriorityWork.RunAsync(() => ListInstalledAppsSync(filter), ct);
 
     public Task<(bool Ok, string? Launched, string? Error)> OpenAppAsync(string nameOrPath, CancellationToken ct) =>
         Task.Run(() => OpenAppSync(nameOrPath), ct);
 
+    public async Task<ActionExecutionResult> OpenAppBackgroundAsync(string nameOrPath, CancellationToken ct)
+    {
+        var (ok, target, displayName, err) = ResolveAppTarget(nameOrPath);
+        if (!ok || target is null)
+            return ActionExecutionResult.Failure(err ?? "app_not_found", "shell_no_activate", background: true);
+
+        var fgBefore = Win32.GetForegroundWindow();
+        try
+        {
+            var sei = new Win32.SHELLEXECUTEINFOW
+            {
+                cbSize = Marshal.SizeOf<Win32.SHELLEXECUTEINFOW>(),
+                fMask = Win32.SEE_MASK_FLAG_NO_UI,
+                lpFile = target,
+                nShow = Win32.SW_SHOWNOACTIVATE,
+            };
+            if (!Win32.ShellExecuteExW(ref sei))
+            {
+                var winErr = Marshal.GetLastWin32Error();
+                return ActionExecutionResult.Failure($"ShellExecuteEx failed (Win32 {winErr})", "shell_no_activate", background: true);
+            }
+
+            // Brief non-blocking wait to honestly detect whether a single-instance app self-activated anyway.
+            await Task.Delay(220, ct).ConfigureAwait(false);
+            var fgAfter = Win32.GetForegroundWindow();
+            var focusTouched = fgBefore != IntPtr.Zero && fgAfter != IntPtr.Zero && fgAfter != fgBefore;
+
+            return ActionExecutionResult.Success(
+                route: "shell_no_activate",
+                background: !focusTouched,
+                focusTouched: focusTouched,
+                cursorTouched: false,
+                verified: true,
+                detail: displayName);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return ActionExecutionResult.Failure(ex.Message, "shell_no_activate", background: true);
+        }
+    }
+
     public Task<IReadOnlyList<ProcessEntry>> ListProcessesAsync(string? filter, int limit, CancellationToken ct) =>
-        Task.Run(() => ListProcessesSync(filter, limit), ct);
+        LowPriorityWork.RunAsync(() => ListProcessesSync(filter, limit), ct);
 
     private IReadOnlyList<AppEntry> ListInstalledAppsSync(string? filter)
     {
@@ -62,14 +108,14 @@ public sealed class AppAndProcessManager(Func<UserPolicyConfig> getPolicy)
         return query.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).Take(200).ToList();
     }
 
-    private (bool Ok, string? Launched, string? Error) OpenAppSync(string nameOrPath)
+    private (bool Ok, string? Target, string? DisplayName, string? Error) ResolveAppTarget(string nameOrPath)
     {
         var query = nameOrPath.Trim();
-        if (string.IsNullOrEmpty(query)) return (false, null, "empty_app_name");
+        if (string.IsNullOrEmpty(query)) return (false, null, null, "empty_app_name");
 
         var policy = getPolicy();
         if (policy.IsBlockedProcess(query) || policy.IsBlockedProcess(Path.GetFileNameWithoutExtension(query)))
-            return (false, null, "blocked_app");
+            return (false, null, null, "blocked_app");
 
         var apps = ListInstalledAppsSync(null);
         var match =
@@ -78,37 +124,35 @@ public sealed class AppAndProcessManager(Func<UserPolicyConfig> getPolicy)
             apps.FirstOrDefault(a => a.Name.StartsWith(query, StringComparison.OrdinalIgnoreCase)) ??
             apps.FirstOrDefault(a => a.Name.Contains(query, StringComparison.OrdinalIgnoreCase));
 
-        string target;
-        string displayName;
         if (match is not null)
-        {
-            target = match.LaunchTarget;
-            displayName = match.Name;
-        }
-        else if (File.Exists(query) && Path.GetExtension(query).Equals(".exe", StringComparison.OrdinalIgnoreCase))
+            return (true, match.LaunchTarget, match.Name, null);
+
+        if (File.Exists(query) && Path.GetExtension(query).Equals(".exe", StringComparison.OrdinalIgnoreCase))
         {
             var full = Path.GetFullPath(query);
             if (!IsInTrustedProgramRoot(full))
-                return (false, null, "executable_path_outside_program_folders");
+                return (false, null, null, "executable_path_outside_program_folders");
             if (policy.IsBlockedProcess(Path.GetFileNameWithoutExtension(full)))
-                return (false, null, "blocked_app");
-            target = full;
-            displayName = Path.GetFileNameWithoutExtension(full);
+                return (false, null, null, "blocked_app");
+            return (true, full, Path.GetFileNameWithoutExtension(full), null);
         }
-        else
-        {
-            return (false, null, $"app_not_found:{query}");
-        }
+
+        return (false, null, null, $"app_not_found:{query}");
+    }
+
+    private (bool Ok, string? Launched, string? Error) OpenAppSync(string nameOrPath)
+    {
+        var (ok, target, displayName, err) = ResolveAppTarget(nameOrPath);
+        if (!ok || target is null) return (false, null, err);
 
         try
         {
             // Never set Verb="runas": MuseDive strictly respects Medium IL and never triggers UAC elevation.
-            var psi = new ProcessStartInfo
+            Process.Start(new ProcessStartInfo
             {
                 FileName = target,
                 UseShellExecute = true,
-            };
-            Process.Start(psi);
+            });
             return (true, displayName, null);
         }
         catch (Exception ex)
