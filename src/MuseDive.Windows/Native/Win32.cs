@@ -148,6 +148,20 @@ internal static class Win32
         public RECT rcNormalPosition;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GUITHREADINFO
+    {
+        public int cbSize;
+        public uint flags;
+        public IntPtr hwndActive;
+        public IntPtr hwndFocus;
+        public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner;
+        public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret;
+        public RECT rcCaret;
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct SHELLEXECUTEINFOW
     {
@@ -300,6 +314,15 @@ internal static class Win32
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern short VkKeyScanW(char ch);
 
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
@@ -481,6 +504,40 @@ internal static class Win32
         var sb = new StringBuilder(len + 1);
         GetWindowTextW(hwnd, sb, sb.Capacity);
         return sb.ToString();
+    }
+
+    public static string GetWindowClassName(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return "";
+        var sb = new StringBuilder(128);
+        var len = GetClassNameW(hwnd, sb, sb.Capacity);
+        return len > 0 ? sb.ToString(0, len) : "";
+    }
+
+    public static IntPtr ResolveWindowFocusChild(IntPtr rootHwnd)
+    {
+        if (rootHwnd == IntPtr.Zero) return IntPtr.Zero;
+        var tid = GetWindowThreadProcessId(rootHwnd, out _);
+        if (tid == 0) return IntPtr.Zero;
+        var gui = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+        if (!GetGUIThreadInfo(tid, ref gui) || gui.hwndFocus == IntPtr.Zero) return IntPtr.Zero;
+        var focusRoot = GetAncestor(gui.hwndFocus, GA_ROOT);
+        return (focusRoot == rootHwnd || gui.hwndFocus == rootHwnd) ? gui.hwndFocus : IntPtr.Zero;
+    }
+
+    public static IntPtr MakeKeyLParam(ushort vk, bool keyUp)
+    {
+        var scan = MapVirtualKeyW(vk, 0) & 0xFFu;
+        uint val = 1u | (scan << 16);
+        if (keyUp) val |= (1u << 30) | (1u << 31);
+        return (IntPtr)(long)val;
+    }
+
+    public static IntPtr MakeCharLParam(char ch)
+    {
+        var vkScan = VkKeyScanW(ch);
+        var scan = vkScan != -1 ? (MapVirtualKeyW((uint)(vkScan & 0xFF), 0) & 0xFFu) : 0u;
+        return (IntPtr)(long)(1u | (scan << 16));
     }
 
     public static IntPtr ResolveDeepestChildAtScreenPoint(IntPtr rootHwnd, int screenX, int screenY)

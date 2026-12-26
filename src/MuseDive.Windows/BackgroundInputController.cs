@@ -144,14 +144,22 @@ public sealed class BackgroundInputController(
                 {
                     var enterTarget = uia.TryGetElementNativeHwnd(hwnd, elementIndex, elementRef, out var nh, out _) && nh != IntPtr.Zero
                         ? nh
-                        : rootHwnd;
-                    Win32.PostMessageW(enterTarget, Win32.WM_KEYDOWN, (IntPtr)0x0D, IntPtr.Zero);
-                    Win32.PostMessageW(enterTarget, Win32.WM_KEYUP, (IntPtr)0x0D, IntPtr.Zero);
+                        : (Win32.ResolveWindowFocusChild(rootHwnd) is var fh && fh != IntPtr.Zero ? fh : rootHwnd);
+                    Win32.PostMessageW(enterTarget, Win32.WM_KEYDOWN, (IntPtr)0x0D, Win32.MakeKeyLParam(0x0D, keyUp: false));
+                    Win32.PostMessageW(enterTarget, Win32.WM_KEYUP, (IntPtr)0x0D, Win32.MakeKeyLParam(0x0D, keyUp: true));
                 }
                 return uiaRes;
             }
             if (uiaRes.Code == "element_cache_stale" || uiaRes.Error == "password_field_protected")
                 return uiaRes;
+        }
+
+        if (IsWindowsTerminal(rootHwnd))
+        {
+            return ActionExecutionResult.UnsupportedInBackground(
+                "windows_terminal_ignores_unfocused_input",
+                "Windows Terminal (XAML Islands) drops unfocused posted typing. Use a classic cmd.exe/powershell.exe console, pc.exec allowlist, or foreground mode when idle.",
+                hwnd);
         }
 
         if (clearFirst)
@@ -161,20 +169,27 @@ public sealed class BackgroundInputController(
                 "Clearing text in a control without UIA ValuePattern requires foreground input; pass an element_ref supporting ValuePattern or use foreground mode when idle.", hwnd);
         }
 
-        // 2. Safe WM_CHAR directly to the child HWND (ZERO clipboard usage) + adaptive early-return verification.
-        IntPtr targetChild = rootHwnd;
+        // 2. Safe WM_CHAR directly to the window's focused/child control (ZERO clipboard usage) + adaptive verification.
+        IntPtr targetChild = IntPtr.Zero;
         int? cx = null, cy = null;
         if (uia.TryGetElementNativeHwnd(hwnd, elementIndex, elementRef, out var nativeChild, out var bounds))
         {
             if (nativeChild != IntPtr.Zero) targetChild = nativeChild;
             if (bounds.Width > 0 && bounds.Height > 0) { cx = bounds.CenterX; cy = bounds.CenterY; }
         }
-        else if (Win32.GetWindowRect(rootHwnd, out var wr))
+        if (targetChild == IntPtr.Zero)
+            targetChild = Win32.ResolveWindowFocusChild(rootHwnd);
+        if (Win32.GetWindowRect(rootHwnd, out var wr))
         {
-            cx = (wr.Left + wr.Right) / 2;
-            cy = (wr.Top + wr.Bottom) / 2;
-            targetChild = Win32.ResolveDeepestChildAtScreenPoint(rootHwnd, cx.Value, cy.Value);
+            cx ??= (wr.Left + wr.Right) / 2;
+            cy ??= (wr.Top + wr.Bottom) / 2;
+            if (targetChild == IntPtr.Zero)
+                targetChild = Win32.ResolveDeepestChildAtScreenPoint(rootHwnd, cx.Value, cy.Value);
         }
+        if (targetChild == IntPtr.Zero) targetChild = rootHwnd;
+
+        var enterDown = Win32.MakeKeyLParam(0x0D, keyUp: false);
+        var enterUp = Win32.MakeKeyLParam(0x0D, keyUp: true);
 
         return await PostAndVerifyAsync(
             rootHwnd,
@@ -192,23 +207,23 @@ public sealed class BackgroundInputController(
                     if (ch == '\r')
                     {
                         if (i + 1 < text.Length && text[i + 1] == '\n') continue;
-                        Win32.PostMessageW(targetChild, Win32.WM_KEYDOWN, (IntPtr)0x0D, IntPtr.Zero);
-                        Win32.PostMessageW(targetChild, Win32.WM_KEYUP, (IntPtr)0x0D, IntPtr.Zero);
+                        Win32.PostMessageW(targetChild, Win32.WM_KEYDOWN, (IntPtr)0x0D, enterDown);
+                        Win32.PostMessageW(targetChild, Win32.WM_KEYUP, (IntPtr)0x0D, enterUp);
                     }
                     else if (ch == '\n')
                     {
-                        Win32.PostMessageW(targetChild, Win32.WM_KEYDOWN, (IntPtr)0x0D, IntPtr.Zero);
-                        Win32.PostMessageW(targetChild, Win32.WM_KEYUP, (IntPtr)0x0D, IntPtr.Zero);
+                        Win32.PostMessageW(targetChild, Win32.WM_KEYDOWN, (IntPtr)0x0D, enterDown);
+                        Win32.PostMessageW(targetChild, Win32.WM_KEYUP, (IntPtr)0x0D, enterUp);
                     }
                     else
                     {
-                        Win32.PostMessageW(targetChild, Win32.WM_CHAR, (IntPtr)ch, IntPtr.Zero);
+                        Win32.PostMessageW(targetChild, Win32.WM_CHAR, (IntPtr)ch, Win32.MakeCharLParam(ch));
                     }
                 }
                 if (pressEnter)
                 {
-                    Win32.PostMessageW(targetChild, Win32.WM_KEYDOWN, (IntPtr)0x0D, IntPtr.Zero);
-                    Win32.PostMessageW(targetChild, Win32.WM_KEYUP, (IntPtr)0x0D, IntPtr.Zero);
+                    Win32.PostMessageW(targetChild, Win32.WM_KEYDOWN, (IntPtr)0x0D, enterDown);
+                    Win32.PostMessageW(targetChild, Win32.WM_KEYUP, (IntPtr)0x0D, enterUp);
                 }
             },
             ct).ConfigureAwait(false);
@@ -218,6 +233,14 @@ public sealed class BackgroundInputController(
     {
         if (!ValidateTargetWindow(hwnd, out var rootHwnd, out var errRes))
             return errRes!;
+
+        if (IsWindowsTerminal(rootHwnd))
+        {
+            return ActionExecutionResult.UnsupportedInBackground(
+                "windows_terminal_ignores_unfocused_input",
+                "Windows Terminal (XAML Islands) drops unfocused posted keys. Use a classic cmd.exe/powershell.exe console, pc.exec allowlist, or foreground mode when idle.",
+                hwnd);
+        }
 
         // Modifier chords (Ctrl+C, Alt+Tab, Win+D, etc.) cannot be spoofed safely via PostMessage.
         if (keySpec.Contains('+', StringComparison.Ordinal))
@@ -233,17 +256,18 @@ public sealed class BackgroundInputController(
         }
 
         int? cx = null, cy = null;
-        IntPtr targetChild = rootHwnd;
+        var targetChild = Win32.ResolveWindowFocusChild(rootHwnd);
         if (Win32.GetWindowRect(rootHwnd, out var wr))
         {
             cx = (wr.Left + wr.Right) / 2;
             cy = (wr.Top + wr.Bottom) / 2;
-            targetChild = Win32.ResolveDeepestChildAtScreenPoint(rootHwnd, cx.Value, cy.Value);
+            if (targetChild == IntPtr.Zero)
+                targetChild = Win32.ResolveDeepestChildAtScreenPoint(rootHwnd, cx.Value, cy.Value);
         }
+        if (targetChild == IntPtr.Zero) targetChild = rootHwnd;
 
-        var scan = Win32.MapVirtualKeyW(vk, 0);
-        var lParamDown = (IntPtr)(1 | ((int)scan << 16));
-        var lParamUp = (IntPtr)(1 | ((int)scan << 16) | (1 << 30) | (1 << 31));
+        var lParamDown = Win32.MakeKeyLParam(vk, keyUp: false);
+        var lParamUp = Win32.MakeKeyLParam(vk, keyUp: true);
 
         return await PostAndVerifyAsync(
             rootHwnd,
@@ -259,6 +283,9 @@ public sealed class BackgroundInputController(
             },
             ct).ConfigureAwait(false);
     }
+
+    private static bool IsWindowsTerminal(IntPtr rootHwnd) =>
+        Win32.GetWindowClassName(rootHwnd).Equals("CASCADIA_HOSTING_WINDOW_CLASS", StringComparison.OrdinalIgnoreCase);
 
     public async Task<ActionExecutionResult> ScrollAsync(
         long hwnd,

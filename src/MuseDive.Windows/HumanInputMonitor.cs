@@ -121,22 +121,8 @@ public sealed class HumanInputMonitor : IDisposable
             ? GetNormalizedProcessForHwnd((IntPtr)targetHwnd)
             : UserPolicyConfig.NormalizeProcessName(targetProc);
 
-        // 1. Check current foreground window immediately.
-        var fg = Win32.GetForegroundWindow();
-        if (fg != IntPtr.Zero)
-        {
-            if (fg.ToInt64() == targetHwnd)
-                return new WindowConflictInfo(true, "same_window", cooldown, normTargetProc);
-
-            if (yieldOnSameApp && !string.IsNullOrEmpty(normTargetProc))
-            {
-                var fgProc = GetNormalizedProcessForHwnd(fg);
-                if (!string.IsNullOrEmpty(fgProc) && fgProc.Equals(normTargetProc, StringComparison.OrdinalIgnoreCase))
-                    return new WindowConflictInfo(true, "same_app", cooldown, normTargetProc);
-            }
-        }
-
-        // 2. Check recent genuine human interaction on this exact window.
+        // Yield ONLY when genuine human input recently interacted with this exact window
+        // (never fail just because a window happens to sit in the foreground while the owner is idle).
         if (_humanHwndTicks.TryGetValue(targetHwnd, out var lastHwndTick))
         {
             var elapsed = now - lastHwndTick;
@@ -144,7 +130,7 @@ public sealed class HumanInputMonitor : IDisposable
                 return new WindowConflictInfo(true, "same_window", (int)(cooldown - elapsed), normTargetProc);
         }
 
-        // 3. Check recent genuine human interaction on the same app (default enabled).
+        // Optional same-app yielding (opt-in via Settings).
         if (yieldOnSameApp && !string.IsNullOrEmpty(normTargetProc) &&
             _humanProcTicks.TryGetValue(normTargetProc, out var lastProcTick))
         {
@@ -216,7 +202,9 @@ public sealed class HumanInputMonitor : IDisposable
         uint dwEventThread,
         uint dwmsEventTime)
     {
-        if (_disposed || hwnd == IntPtr.Zero) return;
+        // Only treat a foreground switch as owner-initiated when backed by recent physical click/key input,
+        // so app self-activation or Tofu launching a window never falsely marks it as human-used.
+        if (_disposed || hwnd == IntPtr.Zero || !HadGenuineHumanClickOrKeyWithin(600)) return;
         var root = Win32.GetAncestor(hwnd, Win32.GA_ROOT);
         var effective = root != IntPtr.Zero ? root : hwnd;
         RecordHumanWindowTouchAsync(effective);

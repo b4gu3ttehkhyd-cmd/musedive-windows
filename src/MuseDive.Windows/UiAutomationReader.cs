@@ -100,6 +100,13 @@ public sealed class UiAutomationReader(
         {
             if (windows.IsSelfWindow(hwnd)) return null;
             var cached = ResolveElementAtPointFromCache(hwnd, physX, physY);
+            if (cached is null &&
+                (!_cache.TryGetValue(hwnd, out var existing) || (DateTimeOffset.UtcNow - existing.CapturedUtc) > CacheTtl))
+            {
+                // Populate UIA cache once so occluded/unfocused Chrome coordinate clicks hit UIA instead of PostMessage.
+                ReadTreeSync(hwnd, maxNodes: 350, new ScreenQueryOptions(), CancellationToken.None);
+                cached = ResolveElementAtPointFromCache(hwnd, physX, physY);
+            }
             if (cached is not null)
             {
                 var res = ExecutePatternOnElement(hwnd, cached.Element, cached.Info, cached.RuntimeId,
