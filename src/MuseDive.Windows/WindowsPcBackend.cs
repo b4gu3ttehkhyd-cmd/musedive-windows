@@ -26,6 +26,7 @@ public sealed class WindowsPcBackend : IPcBackend, IDisposable
     public AppAndProcessManager Apps { get; }
     public ClipboardController Clipboard { get; }
     public SystemControls System { get; }
+    public CdpBrowserController Browser { get; }
 
     public WindowsPcBackend(
         string appDataDirectory,
@@ -55,6 +56,7 @@ public sealed class WindowsPcBackend : IPcBackend, IDisposable
         Apps = new AppAndProcessManager(getPolicy);
         Clipboard = new ClipboardController(Windows, getPolicy, AppDataDirectory);
         System = new SystemControls(DownloadsDirectory);
+        Browser = new CdpBrowserController(AppDataDirectory, getPolicy, HumanInput, Windows);
     }
 
     public bool IsRunningElevated => Win32.IsCurrentProcessElevated();
@@ -195,6 +197,29 @@ public sealed class WindowsPcBackend : IPcBackend, IDisposable
     public Task<ExecResult> RunAllowlistedCommandAsync(ResolvedTerminalCommand resolved, CancellationToken ct = default) => System.RunAllowlistedCommandAsync(resolved, ct);
     public Task<(bool Ok, string? Error)> ExecutePowerActionAsync(string action, CancellationToken ct = default) => System.ExecutePowerActionAsync(action, ct);
 
+    public Task<BrowserTabsResult> BrowserListTabsAsync(CancellationToken ct = default) => Browser.ListTabsAsync(ct);
+
+    public Task<BrowserReadResult> BrowserReadTabAsync(string targetId, string? selector, string? query, bool interactiveOnly, int maxNodes, CancellationToken ct = default) =>
+        Browser.ReadTabAsync(targetId, selector, query, interactiveOnly, maxNodes, ct);
+
+    public Task<BrowserActionResult> BrowserClickAsync(string targetId, string? selector, string? elementRef, string? text, double? x, double? y, string button, int clicks, CancellationToken ct = default) =>
+        Browser.ClickAsync(targetId, selector, elementRef, text, x, y, button, clicks, ct);
+
+    public Task<BrowserActionResult> BrowserTypeAsync(string targetId, string? selector, string? elementRef, double? x, double? y, string text, bool enter, bool clear, CancellationToken ct = default) =>
+        Browser.TypeAsync(targetId, selector, elementRef, x, y, text, enter, clear, ct);
+
+    public Task<BrowserActionResult> BrowserKeyAsync(string targetId, string keySpec, CancellationToken ct = default) =>
+        Browser.KeyAsync(targetId, keySpec, ct);
+
+    public Task<BrowserActionResult> BrowserScrollAsync(string targetId, string? selector, double? x, double? y, int deltaY, int deltaX, CancellationToken ct = default) =>
+        Browser.ScrollAsync(targetId, selector, x, y, deltaY, deltaX, ct);
+
+    public Task<BrowserActionResult> BrowserNavigateAsync(string targetId, string action, string? url, CancellationToken ct = default) =>
+        Browser.NavigateAsync(targetId, action, url, ct);
+
+    public Task<BrowserScreenshotResult> BrowserScreenshotAsync(string targetId, string? selector, string? elementRef, int qualityPercent, bool ifChanged, string? sinceHash, CancellationToken ct = default) =>
+        Browser.ScreenshotAsync(targetId, selector, elementRef, qualityPercent, ifChanged, sinceHash, ct);
+
     public Task<bool> ConfirmActionLocallyAsync(PowerConfirmRequest request, CancellationToken ct = default) =>
         _confirmLocal(request, ct);
 
@@ -203,6 +228,7 @@ public sealed class WindowsPcBackend : IPcBackend, IDisposable
     public void Dispose()
     {
         ReleaseAllHeldInput();
+        Browser.Dispose();
         HumanInput.Dispose();
     }
 }

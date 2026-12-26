@@ -72,6 +72,17 @@ public sealed class UserPolicyConfig
     /// <summary>Off by default until Jeffrey explicitly enables and approves templates.</summary>
     public CapabilityDecision TerminalExecPolicy { get; set; } = CapabilityDecision.Off;
 
+    // Browser CDP background control (off by default until Jeffrey enables it locally).
+    public bool BrowserCdpEnabled { get; set; } = false;
+    public int IsolatedBrowserPort { get; set; } = 9222;
+    public List<string> BlockedBrowserDomains { get; set; } =
+    [
+        "1password.com",
+        "vault.bitwarden.com",
+        "lastpass.com",
+        "pass.proton.me",
+    ];
+
     // Tier 3 power actions are ALWAYS Ask — no config field can ever set them to Allow silently.
 
     public List<string> BlockedProcesses { get; set; } =
@@ -95,12 +106,17 @@ public sealed class UserPolicyConfig
 
     public List<TerminalCommandTemplate> TerminalAllowlist { get; set; } = [];
 
+    public static bool IsBrowserCdpCommand(string command) =>
+        command.StartsWith("pc.browser_", StringComparison.Ordinal);
+
     public static PermissionTier TierOf(string command) => command switch
     {
         "device.health" or "device.guide" or "pc.status" or "pc.monitors" or "pc.windows" or
-            "pc.apps" or "pc.processes" or "pc.screen" or "pc.screenshot" or "pc.wait_for" => PermissionTier.Observe,
+            "pc.apps" or "pc.processes" or "pc.screen" or "pc.screenshot" or "pc.wait_for" or
+            "pc.browser_tabs" or "pc.browser_read" or "pc.browser_screenshot" => PermissionTier.Observe,
         "pc.click" or "pc.drag" or "pc.scroll" or "pc.zoom" or "pc.type" or "pc.key" or
-            "pc.window" or "pc.open" or "pc.volume" or "pc.brightness" or "pc.clipboard_set" or "pc.batch" => PermissionTier.StandardControl,
+            "pc.window" or "pc.open" or "pc.volume" or "pc.brightness" or "pc.clipboard_set" or "pc.batch" or
+            "pc.browser_click" or "pc.browser_type" or "pc.browser_key" or "pc.browser_scroll" or "pc.browser_navigate" => PermissionTier.StandardControl,
         "pc.clipboard_get" or "pc.file_open" or "pc.downloads" or "pc.exec" => PermissionTier.Sensitive,
         "pc.power" => PermissionTier.CriticalPower,
         _ => PermissionTier.CriticalPower,
@@ -113,6 +129,7 @@ public sealed class UserPolicyConfig
         "pc.file_open" => FileOpenPolicy,
         "pc.downloads" => DownloadsPolicy,
         "pc.exec" => TerminalExecPolicy,
+        _ when IsBrowserCdpCommand(command) => BrowserCdpEnabled ? CapabilityDecision.Allow : CapabilityDecision.Off,
         _ => TierOf(command) is PermissionTier.Observe or PermissionTier.StandardControl
             ? CapabilityDecision.Allow
             : CapabilityDecision.Off,

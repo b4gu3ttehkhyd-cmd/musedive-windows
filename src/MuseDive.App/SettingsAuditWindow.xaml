@@ -29,6 +29,28 @@
 
                         <Separator Margin="0,4,0,12"/>
 
+                        <TextBlock Text="Browser CDP (Chrome / Edge Background Tabs)" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                        <TextBlock Text="Lets Tofu control background or minimized browser tabs without moving your cursor or stealing focus (localhost 127.0.0.1 only). For your existing Chrome 144+ window (keeps tabs &amp; logins), enable chrome://inspect/#remote-debugging. Or launch an isolated MuseDive Browser profile below."
+                                   TextWrapping="Wrap" FontSize="12" Foreground="#4A4A50" Margin="0,0,0,8"/>
+
+                        <CheckBox x:Name="BrowserCdpEnabledCheck"
+                                  Content="Enable Browser CDP for background Chrome / Edge tabs (OFF by default)"
+                                  Margin="0,0,0,8"/>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <TextBlock Text="Isolated Browser Port:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBox x:Name="IsolatedBrowserPortBox" Width="70" Height="26" VerticalContentAlignment="Center" Margin="0,0,12,0"/>
+                            <Button Content="Launch MuseDive Browser" Width="175" Height="28" Background="#18181B" Foreground="#FFFFFF"
+                                    BorderThickness="0" FontWeight="SemiBold" Click="OnLaunchIsolatedBrowserClick"/>
+                        </StackPanel>
+                        <TextBlock x:Name="BrowserCdpStatusText" TextWrapping="Wrap" FontSize="11.5" Foreground="#4A4A50" Margin="0,0,0,8"/>
+
+                        <TextBlock Text="Blocked browser domains (one per line; password manager settings, extensions, devtools://, and file:// are always blocked):"
+                                   FontSize="12" Margin="0,0,0,4"/>
+                        <TextBox x:Name="BlockedDomainsBox" Height="56" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" Margin="0,0,0,10"/>
+
+                        <Separator Margin="0,4,0,12"/>
+
                         <TextBlock Text="Sensitive Command Permissions (Tier 2)" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,6"/>
                         <TextBlock Text="Observe &amp; Standard Control run automatically once started. Power actions (lock, sleep, shutdown, restart) ALWAYS ask for your local confirmation."
                                    TextWrapping="Wrap" FontSize="12" Foreground="#4A4A50" Margin="0,0,0,10"/>

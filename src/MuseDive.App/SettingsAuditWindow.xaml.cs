@@ -63,6 +63,9 @@ public partial class SettingsAuditWindow : Window
         var cfg = _host.ConfigStore.Current;
         DefaultInputModeBox.SelectedItem = cfg.DefaultInputMode;
         YieldOnSameAppCheck.IsChecked = cfg.YieldOnSameApp;
+        BrowserCdpEnabledCheck.IsChecked = cfg.BrowserCdpEnabled;
+        IsolatedBrowserPortBox.Text = cfg.IsolatedBrowserPort.ToString();
+        BlockedDomainsBox.Text = string.Join(Environment.NewLine, cfg.BlockedBrowserDomains);
         ClipboardReadBox.SelectedItem = cfg.ClipboardReadPolicy;
         FileOpenBox.SelectedItem = cfg.FileOpenPolicy;
         DownloadsBox.SelectedItem = cfg.DownloadsPolicy;
@@ -154,10 +157,28 @@ public partial class SettingsAuditWindow : Window
             Params: e.SanitizedParams);
     }
 
+    private void OnLaunchIsolatedBrowserClick(object sender, RoutedEventArgs e)
+    {
+        var port = int.TryParse(IsolatedBrowserPortBox.Text.Trim(), out var cp) ? Math.Clamp(cp, 1024, 65535) : 9222;
+        _host.ConfigStore.Update(cfg => cfg.IsolatedBrowserPort = port);
+        var (ok, msg) = _host.Backend.Browser.LaunchIsolatedBrowser();
+        BrowserCdpStatusText.Text = msg;
+        BrowserCdpStatusText.Foreground = ok
+            ? System.Windows.Media.Brushes.ForestGreen
+            : System.Windows.Media.Brushes.Firebrick;
+    }
+
     private void OnSaveGeneralClick(object sender, RoutedEventArgs e)
     {
         var cooldown = int.TryParse(CooldownBox.Text.Trim(), out var cd) ? Math.Clamp(cd, 500, 60_000) : 4000;
         var deadzone = int.TryParse(DeadzoneBox.Text.Trim(), out var dz) ? Math.Clamp(dz, 2, 200) : 12;
+        var cdpPort = int.TryParse(IsolatedBrowserPortBox.Text.Trim(), out var cp) ? Math.Clamp(cp, 1024, 65535) : 9222;
+        var blockedDomains = BlockedDomainsBox.Text
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(BrowserSafety.NormalizeDomain)
+            .Where(d => d.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
         var roots = AllowedRootsBox.Text
             .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .ToList();
@@ -167,6 +188,9 @@ public partial class SettingsAuditWindow : Window
         {
             if (DefaultInputModeBox.SelectedItem is InputModePolicy mode) cfg.DefaultInputMode = mode;
             cfg.YieldOnSameApp = YieldOnSameAppCheck.IsChecked == true;
+            cfg.BrowserCdpEnabled = BrowserCdpEnabledCheck.IsChecked == true;
+            cfg.IsolatedBrowserPort = cdpPort;
+            cfg.BlockedBrowserDomains = blockedDomains;
 
             if (ClipboardReadBox.SelectedItem is CapabilityDecision c1) cfg.ClipboardReadPolicy = c1;
             if (FileOpenBox.SelectedItem is CapabilityDecision c2) cfg.FileOpenPolicy = c2;

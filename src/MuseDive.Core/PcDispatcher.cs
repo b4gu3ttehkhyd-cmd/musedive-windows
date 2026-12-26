@@ -31,6 +31,8 @@ public sealed class PcDispatcher(
     {
         "pc.click", "pc.type", "pc.key", "pc.scroll", "pc.zoom", "pc.drag",
         "pc.window", "pc.open", "pc.screen", "pc.screenshot", "pc.wait_for", "sleep",
+        "pc.browser_tabs", "pc.browser_read", "pc.browser_click", "pc.browser_type",
+        "pc.browser_key", "pc.browser_scroll", "pc.browser_navigate", "pc.browser_screenshot",
     };
 
     private readonly SemaphoreSlim _foregroundLock = new(1, 1);
@@ -212,6 +214,14 @@ public sealed class PcDispatcher(
         "pc.downloads" => await HandleDownloadsAsync(p, ct).ConfigureAwait(false),
         "pc.exec" => await HandleExecAsync(p, ct).ConfigureAwait(false),
         "pc.power" => await HandlePowerAsync(p, ct).ConfigureAwait(false),
+        "pc.browser_tabs" => await HandleBrowserTabsAsync(timing, ct).ConfigureAwait(false),
+        "pc.browser_read" => await HandleBrowserReadAsync(p, timing, ct).ConfigureAwait(false),
+        "pc.browser_click" => await HandleBrowserClickAsync(p, timing, ct).ConfigureAwait(false),
+        "pc.browser_type" => await HandleBrowserTypeAsync(p, timing, ct).ConfigureAwait(false),
+        "pc.browser_key" => await HandleBrowserKeyAsync(p, timing, ct).ConfigureAwait(false),
+        "pc.browser_scroll" => await HandleBrowserScrollAsync(p, timing, ct).ConfigureAwait(false),
+        "pc.browser_navigate" => await HandleBrowserNavigateAsync(p, timing, ct).ConfigureAwait(false),
+        "pc.browser_screenshot" => await HandleBrowserScreenshotAsync(p, timing, ct).ConfigureAwait(false),
         _ => LinkResult.Error($"unknown command: {command}"),
     };
 
@@ -222,6 +232,7 @@ public sealed class PcDispatcher(
         string? requestedMode,
         UserPolicyConfig policy)
     {
+        if (UserPolicyConfig.IsBrowserCdpCommand(command)) return true;
         if (command == "pc.batch") return true;
         if (command == "pc.wait_for") return true;
         if (command == "pc.screen" && targetHwnd is not null) return true;
@@ -295,6 +306,7 @@ public sealed class PcDispatcher(
             ["user_activity_cooldown_ms"] = remMs,
             ["input_mode"] = policy.DefaultInputMode.ToString(),
             ["yield_on_same_app"] = policy.YieldOnSameApp,
+            ["browser_cdp_enabled"] = policy.BrowserCdpEnabled,
             ["running_elevated"] = backend.IsRunningElevated,
             ["secure_desktop_active"] = backend.IsSecureDesktopActive,
             ["foreground_process"] = fg?.ProcessName ?? "",
@@ -325,6 +337,7 @@ public sealed class PcDispatcher(
             },
             ["permissions"] = new JsonObject
             {
+                ["browser_cdp"] = policy.BrowserCdpEnabled ? "allow" : "off",
                 ["clipboard_read"] = policy.ClipboardReadPolicy.ToString().ToLowerInvariant(),
                 ["file_open"] = policy.FileOpenPolicy.ToString().ToLowerInvariant(),
                 ["downloads"] = policy.DownloadsPolicy.ToString().ToLowerInvariant(),
@@ -999,6 +1012,7 @@ public sealed class PcDispatcher(
 
         var defaultMode = NormalizeMode(p.GetStringStrict("mode"));
         var defaultHwnd = ExtractLong(p, "hwnd");
+        var defaultTargetId = p.GetStringStrict("target_id")?.Trim();
         var stopOnError = p.GetBoolStrict("stop_on_error") ?? true;
         var returnScreen = p.GetStringStrict("return_screen")?.Trim().ToLowerInvariant() ?? "none";
         var sinceRev = ExtractLong(p, "since_rev");
@@ -1044,10 +1058,18 @@ public sealed class PcDispatcher(
             }
 
             var stepParams = stepObj.GetObjectStrict("params")?.DeepClone().AsObject() ?? new JsonObject();
-            if (defaultMode is not null && stepParams["mode"] is null)
-                stepParams["mode"] = defaultMode;
-            if (defaultHwnd is not null && stepParams["hwnd"] is null && cmd is not ("pc.open" or "pc.drag" or "pc.zoom"))
-                stepParams["hwnd"] = defaultHwnd.Value;
+            if (UserPolicyConfig.IsBrowserCdpCommand(cmd))
+            {
+                if (!string.IsNullOrEmpty(defaultTargetId) && stepParams["target_id"] is null && cmd != "pc.browser_tabs")
+                    stepParams["target_id"] = defaultTargetId;
+            }
+            else
+            {
+                if (defaultMode is not null && stepParams["mode"] is null)
+                    stepParams["mode"] = defaultMode;
+                if (defaultHwnd is not null && stepParams["hwnd"] is null && cmd is not ("pc.open" or "pc.drag" or "pc.zoom"))
+                    stepParams["hwnd"] = defaultHwnd.Value;
+            }
 
             var res = await ExecuteCommandAsync(cmd, stepParams, isBatchStep: true, batchCts.Token).ConfigureAwait(false);
             var ok = res.GetBoolStrict("ok") == true;
@@ -1367,6 +1389,352 @@ public sealed class PcDispatcher(
 
         var (ok, err) = await backend.ExecutePowerActionAsync(action, ct).ConfigureAwait(false);
         return ok ? LinkResult.Ok(new JsonObject { ["action"] = action, ["confirmed"] = true }) : LinkResult.Error(err ?? "power_failed");
+    }
+
+    private async Task<JsonObject> HandleBrowserTabsAsync(TimingContext timing, CancellationToken ct)
+    {
+        var res = await backend.BrowserListTabsAsync(ct).ConfigureAwait(false);
+        timing.Route = "cdp_tabs";
+        timing.Background = true;
+
+        if (!res.Ok)
+        {
+            return LinkResult.Error(res.Error ?? "cdp_not_attached", new JsonObject
+            {
+                ["code"] = res.Code ?? "cdp_not_attached",
+                ["route"] = "cdp",
+                ["background"] = true,
+                ["focus_touched"] = false,
+                ["cursor_touched"] = false,
+            });
+        }
+
+        var arr = new JsonArray();
+        foreach (var t in res.Tabs)
+        {
+            arr.Add(new JsonObject
+            {
+                ["target_id"] = t.TargetId,
+                ["title"] = t.Blocked ? "[protected tab]" : t.Title,
+                ["url"] = t.Blocked ? "[protected url]" : t.Url,
+                ["active"] = t.Active,
+                ["browser"] = t.Browser,
+                ["blocked"] = t.Blocked,
+            });
+        }
+
+        return LinkResult.Ok(new JsonObject
+        {
+            ["browser"] = res.Browser,
+            ["connection_kind"] = res.ConnectionKind,
+            ["tabs"] = arr,
+            ["route"] = "cdp_tabs",
+            ["background"] = true,
+            ["focus_touched"] = false,
+            ["cursor_touched"] = false,
+        });
+    }
+
+    private async Task<JsonObject> HandleBrowserReadAsync(JsonObject p, TimingContext timing, CancellationToken ct)
+    {
+        var targetId = p.GetStringStrict("target_id")?.Trim();
+        if (string.IsNullOrEmpty(targetId))
+            return LinkResult.Error("target_id is required (get it from pc.browser_tabs)");
+
+        var selector = p.GetStringStrict("selector")?.Trim();
+        var query = p.GetStringStrict("query")?.Trim();
+        var interactiveOnly = p.GetBoolStrict("interactive_only") ?? false;
+        var maxNodes = Math.Clamp(p.GetIntStrict("max_nodes") ?? 180, 10, 500);
+
+        var res = await backend.BrowserReadTabAsync(targetId, selector, query, interactiveOnly, maxNodes, ct).ConfigureAwait(false);
+        timing.Route = "cdp_dom";
+        timing.Background = true;
+
+        if (!res.Ok)
+        {
+            return LinkResult.Error(res.Error ?? "cdp_read_failed", new JsonObject
+            {
+                ["code"] = res.Code ?? "cdp_read_failed",
+                ["target_id"] = targetId,
+                ["route"] = "cdp_dom",
+                ["background"] = true,
+                ["focus_touched"] = false,
+                ["cursor_touched"] = false,
+            });
+        }
+
+        var arr = new JsonArray();
+        foreach (var el in res.Elements)
+        {
+            var item = new JsonObject
+            {
+                ["index"] = el.Index,
+                ["ref"] = el.Ref,
+                ["role"] = el.Role,
+                ["tag"] = el.Tag,
+                ["name"] = el.IsPassword ? "[password]" : el.Name,
+                ["enabled"] = el.Enabled,
+                ["editable"] = el.Editable,
+                ["x"] = el.BoundsPx.CenterX,
+                ["y"] = el.BoundsPx.CenterY,
+                ["w"] = el.BoundsPx.Width,
+                ["h"] = el.BoundsPx.Height,
+            };
+            if (el.IsPassword) item["password"] = true;
+            else if (!string.IsNullOrEmpty(el.Value)) item["value"] = el.Value;
+            if (!string.IsNullOrEmpty(el.Selector)) item["selector"] = el.Selector;
+            arr.Add(item);
+        }
+
+        return LinkResult.Ok(new JsonObject
+        {
+            ["target_id"] = res.TargetId,
+            ["title"] = res.Title,
+            ["url"] = res.Url,
+            ["truncated"] = res.Truncated,
+            ["elements"] = arr,
+            ["route"] = "cdp_dom",
+            ["background"] = true,
+            ["focus_touched"] = false,
+            ["cursor_touched"] = false,
+        });
+    }
+
+    private async Task<JsonObject> HandleBrowserClickAsync(JsonObject p, TimingContext timing, CancellationToken ct)
+    {
+        var targetId = p.GetStringStrict("target_id")?.Trim();
+        if (string.IsNullOrEmpty(targetId))
+            return LinkResult.Error("target_id is required");
+
+        var selector = p.GetStringStrict("selector")?.Trim();
+        var elementRef = p.GetStringStrict("element_ref")?.Trim();
+        var text = p.GetStringStrict("text")?.Trim();
+        var x = p.GetNumberStrict("x");
+        var y = p.GetNumberStrict("y");
+        if (string.IsNullOrEmpty(selector) && string.IsNullOrEmpty(elementRef) && string.IsNullOrEmpty(text) && (x is null || y is null))
+            return LinkResult.Error("provide selector, element_ref, text, or x and y");
+
+        var button = p.GetStringStrict("button")?.Trim().ToLowerInvariant() ?? "left";
+        if (button is not ("left" or "right" or "middle"))
+            return LinkResult.Error($"invalid button: {button}");
+        var clicks = Math.Clamp(p.GetIntStrict("clicks") ?? ((p.GetBoolStrict("double") ?? false) ? 2 : 1), 1, 3);
+
+        var res = await backend.BrowserClickAsync(targetId, selector, elementRef, text, x, y, button, clicks, ct).ConfigureAwait(false);
+        return BuildBrowserActionResponse(res, timing, pl =>
+        {
+            pl["button"] = button;
+            pl["clicks"] = clicks;
+        });
+    }
+
+    private async Task<JsonObject> HandleBrowserTypeAsync(JsonObject p, TimingContext timing, CancellationToken ct)
+    {
+        var targetId = p.GetStringStrict("target_id")?.Trim();
+        if (string.IsNullOrEmpty(targetId))
+            return LinkResult.Error("target_id is required");
+
+        var text = p.GetStringStrict("text");
+        if (text is null) return LinkResult.Error("text is required");
+        if (text.Length > 32_768) return LinkResult.Error("text exceeds 32 KiB limit");
+
+        var selector = p.GetStringStrict("selector")?.Trim();
+        var elementRef = p.GetStringStrict("element_ref")?.Trim();
+        var x = p.GetNumberStrict("x");
+        var y = p.GetNumberStrict("y");
+        var enter = p.GetBoolStrict("enter") ?? false;
+        var clear = p.GetBoolStrict("clear") ?? false;
+
+        var res = await backend.BrowserTypeAsync(targetId, selector, elementRef, x, y, text, enter, clear, ct).ConfigureAwait(false);
+        return BuildBrowserActionResponse(res, timing, pl =>
+        {
+            pl["length"] = text.Length;
+            pl["enter_sent"] = enter;
+            pl["clipboard_touched"] = false;
+        });
+    }
+
+    private async Task<JsonObject> HandleBrowserKeyAsync(JsonObject p, TimingContext timing, CancellationToken ct)
+    {
+        var targetId = p.GetStringStrict("target_id")?.Trim();
+        if (string.IsNullOrEmpty(targetId))
+            return LinkResult.Error("target_id is required");
+
+        var key = p.GetStringStrict("key")?.Trim();
+        if (string.IsNullOrEmpty(key))
+            return LinkResult.Error("key is required");
+
+        var norm = key.ToLowerInvariant().Replace(" ", "");
+        if (norm is "ctrl+alt+del" or "ctrl+alt+delete" or "win+l" or "lwin+l" or "rwin+l")
+            return LinkResult.Error("blocked_security_hotkey");
+
+        var res = await backend.BrowserKeyAsync(targetId, key, ct).ConfigureAwait(false);
+        return BuildBrowserActionResponse(res, timing, pl => pl["key"] = key);
+    }
+
+    private async Task<JsonObject> HandleBrowserScrollAsync(JsonObject p, TimingContext timing, CancellationToken ct)
+    {
+        var targetId = p.GetStringStrict("target_id")?.Trim();
+        if (string.IsNullOrEmpty(targetId))
+            return LinkResult.Error("target_id is required");
+
+        var dy = Math.Clamp(p.GetIntStrict("delta_y") ?? 0, -50, 50);
+        var dx = Math.Clamp(p.GetIntStrict("delta_x") ?? 0, -50, 50);
+        if (dy == 0 && dx == 0)
+            return LinkResult.Error("delta_y or delta_x must be non-zero");
+
+        var selector = p.GetStringStrict("selector")?.Trim();
+        var x = p.GetNumberStrict("x");
+        var y = p.GetNumberStrict("y");
+
+        var res = await backend.BrowserScrollAsync(targetId, selector, x, y, dy, dx, ct).ConfigureAwait(false);
+        return BuildBrowserActionResponse(res, timing, pl =>
+        {
+            pl["delta_y"] = dy;
+            pl["delta_x"] = dx;
+        });
+    }
+
+    private async Task<JsonObject> HandleBrowserNavigateAsync(JsonObject p, TimingContext timing, CancellationToken ct)
+    {
+        var action = p.GetStringStrict("action")?.Trim().ToLowerInvariant();
+        if (action is not ("goto" or "new_tab" or "back" or "forward" or "reload" or "close"))
+            return LinkResult.Error("action must be goto, new_tab, back, forward, reload, or close");
+
+        var targetId = p.GetStringStrict("target_id")?.Trim() ?? "";
+        if (action != "new_tab" && string.IsNullOrEmpty(targetId))
+            return LinkResult.Error($"target_id is required for action={action}");
+
+        var url = p.GetStringStrict("url")?.Trim();
+        if (action is "goto" or "new_tab")
+        {
+            if (!BrowserSafety.IsSafeNavigationUrl(url, getPolicy().BlockedBrowserDomains, out var reason))
+            {
+                var code = reason.StartsWith("blocked_", StringComparison.Ordinal) ||
+                           reason.StartsWith("sensitive_", StringComparison.Ordinal)
+                    ? "blocked_browser_url"
+                    : "invalid_url";
+                return LinkResult.Error(reason, new JsonObject
+                {
+                    ["code"] = code,
+                    ["route"] = "cdp_navigate",
+                    ["background"] = true,
+                    ["focus_touched"] = false,
+                    ["cursor_touched"] = false,
+                    ["verified"] = false,
+                });
+            }
+        }
+
+        var res = await backend.BrowserNavigateAsync(targetId, action, url, ct).ConfigureAwait(false);
+        return BuildBrowserActionResponse(res, timing, pl => pl["action"] = action);
+    }
+
+    private async Task<JsonObject> HandleBrowserScreenshotAsync(JsonObject p, TimingContext timing, CancellationToken ct)
+    {
+        var targetId = p.GetStringStrict("target_id")?.Trim();
+        if (string.IsNullOrEmpty(targetId))
+            return LinkResult.Error("target_id is required");
+
+        var selector = p.GetStringStrict("selector")?.Trim();
+        var elementRef = p.GetStringStrict("element_ref")?.Trim();
+        var quality = Math.Clamp(p.GetNumberStrict("quality") ?? 0.65, 0.3, 0.85);
+        var ifChanged = p.GetBoolStrict("if_changed") ?? false;
+        var sinceHash = p.GetStringStrict("since_hash");
+        var includeImage = p.GetBoolStrict("include_image") ?? true;
+        var doUpload = p.GetBoolStrict("upload") ?? true;
+
+        var shot = await backend.BrowserScreenshotAsync(targetId, selector, elementRef, (int)Math.Round(quality * 100), ifChanged, sinceHash, ct).ConfigureAwait(false);
+        timing.Route = "cdp_screenshot";
+        timing.Background = true;
+
+        if (!shot.Ok)
+        {
+            return LinkResult.Error(shot.Error ?? "cdp_screenshot_failed", new JsonObject
+            {
+                ["code"] = shot.Code ?? "cdp_screenshot_failed",
+                ["target_id"] = targetId,
+                ["route"] = "cdp_screenshot",
+                ["background"] = true,
+                ["focus_touched"] = false,
+                ["cursor_touched"] = false,
+            });
+        }
+
+        if (shot.Unchanged)
+        {
+            return LinkResult.Ok(new JsonObject
+            {
+                ["target_id"] = shot.TargetId ?? targetId,
+                ["unchanged"] = true,
+                ["hash"] = shot.Hash ?? "",
+                ["width"] = shot.Width,
+                ["height"] = shot.Height,
+                ["bytes"] = 0,
+                ["uploaded"] = false,
+                ["route"] = "cdp_screenshot",
+                ["background"] = true,
+                ["focus_touched"] = false,
+                ["cursor_touched"] = false,
+            });
+        }
+
+        if (shot.JpegBytes is null)
+            return LinkResult.Error("cdp_screenshot_empty");
+
+        var uploaded = false;
+        if (doUpload)
+        {
+            var upSw = Stopwatch.StartNew();
+            uploaded = await uploadFile(PcIdentity.ScreenUploadPath, shot.JpegBytes, "browser-tab.jpg", "image/jpeg", ct).ConfigureAwait(false);
+            upSw.Stop();
+            timing.UploadMs = upSw.ElapsedMilliseconds;
+        }
+
+        var payload = new JsonObject
+        {
+            ["target_id"] = shot.TargetId ?? targetId,
+            ["unchanged"] = false,
+            ["hash"] = shot.Hash ?? "",
+            ["width"] = shot.Width,
+            ["height"] = shot.Height,
+            ["bytes"] = shot.JpegBytes.Length,
+            ["uploaded"] = uploaded,
+            ["route"] = "cdp_screenshot",
+            ["background"] = true,
+            ["focus_touched"] = false,
+            ["cursor_touched"] = false,
+        };
+        if (uploaded) payload["uploaded_path"] = PcIdentity.ScreenUploadPath;
+        if (includeImage) payload["data_base64"] = Convert.ToBase64String(shot.JpegBytes);
+        return LinkResult.Ok(payload);
+    }
+
+    private JsonObject BuildBrowserActionResponse(BrowserActionResult r, TimingContext timing, Action<JsonObject>? enrich = null)
+    {
+        timing.Route = r.Route;
+        timing.Background = r.Background;
+
+        if (!r.Ok && r.Code == "tab_in_use_by_user")
+            onConflictYield?.Invoke("browser tab");
+
+        var payload = new JsonObject
+        {
+            ["route"] = r.Route,
+            ["background"] = r.Background,
+            ["focus_touched"] = r.FocusTouched,
+            ["cursor_touched"] = r.CursorTouched,
+            ["verified"] = r.Verified,
+        };
+        if (!string.IsNullOrEmpty(r.TargetId)) payload["target_id"] = r.TargetId;
+        if (!string.IsNullOrEmpty(r.Detail)) payload["detail"] = r.Detail;
+        enrich?.Invoke(payload);
+
+        if (r.Ok) return LinkResult.Ok(payload);
+
+        if (!string.IsNullOrEmpty(r.Code)) payload["code"] = r.Code;
+        if (!string.IsNullOrEmpty(r.Reason)) payload["reason"] = r.Reason;
+        if (r.RetryAfterMs > 0) payload["retry_after_ms"] = r.RetryAfterMs;
+        return LinkResult.Error(r.Error ?? r.Reason ?? "cdp_action_failed", payload);
     }
 
     private static JsonObject BuildActionResponse(ActionExecutionResult r, TimingContext timing, Action<JsonObject>? enrich = null)
