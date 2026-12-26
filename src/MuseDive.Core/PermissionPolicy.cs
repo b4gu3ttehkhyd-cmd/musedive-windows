@@ -56,8 +56,8 @@ public sealed class UserPolicyConfig
     public bool StartWithWindows { get; set; }
     /// <summary>Default v0.2 mode: background-first so Jeffrey can use his PC freely without focus steals or cursor fights.</summary>
     public InputModePolicy DefaultInputMode { get; set; } = InputModePolicy.BackgroundFirst;
-    /// <summary>When true, Tofu yields background control if Jeffrey starts using the same window OR another window of the same app.</summary>
-    public bool YieldOnSameApp { get; set; } = true;
+    /// <summary>When true, Tofu also yields background control if you recently interacted with another window of the same app (default false: exact-window yielding).</summary>
+    public bool YieldOnSameApp { get; set; } = false;
     public bool AutoPauseOnHumanInput { get; set; } = true;
     public int HumanInputPauseCooldownMs { get; set; } = 4_000;
     public int HumanMouseDeadzonePx { get; set; } = 12;

@@ -242,7 +242,14 @@ public sealed class CoreSecurityAndLogicTests
         Assert.Equal(1, backend.ForegroundClicks);
         backend.NextBackgroundClickResult = null;
 
-        // 4. Same-window conflict: Jeffrey starts using Notepad (hwnd 200) -> Tofu yields immediately!
+        // 3b. Focused Chrome window while owner is idle MUST succeed in background without moving the cursor!
+        var idleFocusedChrome = await dispatcher.HandleAsync("pc.click", new JsonObject { ["hwnd"] = 100, ["element_ref"] = "r:1.0.1" }, CancellationToken.None);
+        Assert.True(idleFocusedChrome.GetBoolStrict("ok"));
+        Assert.True(idleFocusedChrome.GetObjectStrict("payload")?.GetBoolStrict("background"));
+        Assert.False(idleFocusedChrome.GetObjectStrict("payload")?.GetBoolStrict("cursor_touched"));
+        Assert.Equal(1, backend.ForegroundClicks);
+
+        // 4. Same-window conflict: Jeffrey genuinely touches Notepad (hwnd 200) -> Tofu yields immediately!
         backend.ConflictForHwnd[200] = new WindowConflictInfo(true, "same_window", 3600, "notepad");
         var yielded = await dispatcher.HandleAsync("pc.click", new JsonObject { ["hwnd"] = 200, ["element_ref"] = "r:1.2.3" }, CancellationToken.None);
         Assert.False(yielded.GetBoolStrict("ok"));
@@ -250,20 +257,20 @@ public sealed class CoreSecurityAndLogicTests
         Assert.Equal("same_window", yielded.GetObjectStrict("payload")?.GetStringStrict("conflict_scope"));
         Assert.Contains("notepad", yields);
 
-        // 5. Same-app conflict: Jeffrey uses Notepad window 200 -> Tofu yields on Notepad window 201 when YieldOnSameApp=true.
+        // 5. Default YieldOnSameApp=false: unfocused sibling window 201 is NOT blocked by window 200's conflict.
         backend.ConflictForProcess["notepad"] = new WindowConflictInfo(true, "same_app", 2800, "notepad");
+        var okOtherWin = await dispatcher.HandleAsync("pc.click", new JsonObject { ["hwnd"] = 201, ["element_ref"] = "r:1.2.3" }, CancellationToken.None);
+        Assert.True(okOtherWin.GetBoolStrict("ok"));
+
+        // 6. Opt-in YieldOnSameApp=true yields sibling window 201 as same_app.
+        policy.YieldOnSameApp = true;
         var yieldedSameApp = await dispatcher.HandleAsync("pc.click", new JsonObject { ["hwnd"] = 201, ["element_ref"] = "r:1.2.3" }, CancellationToken.None);
         Assert.False(yieldedSameApp.GetBoolStrict("ok"));
         Assert.Equal("window_in_use_by_user", yieldedSameApp.GetObjectStrict("payload")?.GetStringStrict("code"));
         Assert.Equal("same_app", yieldedSameApp.GetObjectStrict("payload")?.GetStringStrict("conflict_scope"));
 
-        // 6. Narrowing to exact-window-only (YieldOnSameApp=false) lets window 201 continue while window 200 yields.
-        policy.YieldOnSameApp = false;
-        var okOtherWin = await dispatcher.HandleAsync("pc.click", new JsonObject { ["hwnd"] = 201, ["element_ref"] = "r:1.2.3" }, CancellationToken.None);
-        Assert.True(okOtherWin.GetBoolStrict("ok"));
-
         // 7. Once Jeffrey moves away and cooldown clears, Tofu resumes on window 200 automatically.
-        policy.YieldOnSameApp = true;
+        policy.YieldOnSameApp = false;
         backend.ConflictForHwnd.Clear();
         backend.ConflictForProcess.Clear();
         var resumed = await dispatcher.HandleAsync("pc.click", new JsonObject { ["hwnd"] = 200, ["element_ref"] = "r:1.2.3" }, CancellationToken.None);
@@ -397,7 +404,7 @@ public sealed class CoreSecurityAndLogicTests
         var health = await dispatcher.HandleAsync("device.health", new JsonObject(), CancellationToken.None);
         var hp = health.GetObjectStrict("payload")!;
         Assert.Equal("BackgroundFirst", hp.GetStringStrict("input_mode"));
-        Assert.True(hp.GetBoolStrict("yield_on_same_app"));
+        Assert.False(hp.GetBoolStrict("yield_on_same_app"));
         Assert.True(hp.GetObjectStrict("latency")!.GetIntStrict("sample_count") >= 5);
     }
 
