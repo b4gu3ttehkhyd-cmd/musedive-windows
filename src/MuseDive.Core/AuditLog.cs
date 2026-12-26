@@ -58,7 +58,7 @@ public static class AuditRedactor
             {
                 copy[key] = "<redacted>";
             }
-            else if (command is "pc.type" or "pc.clipboard_set" && key is "text")
+            else if (command is "pc.type" or "pc.browser_type" or "pc.clipboard_set" && key is "text")
             {
                 var len = value is JsonValue tv && tv.TryGetValue<string>(out var ts) ? ts.Length : (value?.ToString().Length ?? 0);
                 copy[key] = $"<text:{len} chars>";
@@ -78,7 +78,7 @@ public static class AuditRedactor
                                 cleanStep[sk] = SanitizeObject(stepCmd, sp, depth + 1);
                             else if (SensitiveKeys.Contains(sk))
                                 cleanStep[sk] = "<redacted>";
-                            else if (stepCmd is "pc.type" or "pc.clipboard_set" && sk is "text")
+                            else if (stepCmd is "pc.type" or "pc.browser_type" or "pc.clipboard_set" && sk is "text")
                             {
                                 var len = sv is JsonValue tv2 && tv2.TryGetValue<string>(out var ts2) ? ts2.Length : (sv?.ToString().Length ?? 0);
                                 cleanStep[sk] = $"<text:{len} chars>";

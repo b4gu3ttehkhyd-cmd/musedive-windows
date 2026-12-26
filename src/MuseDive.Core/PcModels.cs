@@ -226,3 +226,67 @@ public sealed record SystemHealth(
     NetworkStatus Network,
     string? ForegroundProcess,
     bool ForegroundElevated);
+
+public sealed record BrowserTabInfo(
+    string TargetId,
+    string Title,
+    string Url,
+    bool Active,
+    string Browser,
+    bool Blocked);
+
+public sealed record BrowserTabsResult(
+    bool Ok,
+    string Browser,
+    string ConnectionKind,
+    IReadOnlyList<BrowserTabInfo> Tabs,
+    string? Code = null,
+    string? Error = null);
+
+public sealed record BrowserElementInfo(
+    int Index,
+    string Ref,
+    string Role,
+    string Tag,
+    string Name,
+    string? Value,
+    bool IsPassword,
+    bool Enabled,
+    bool Editable,
+    RectPx BoundsPx,
+    string? Selector = null);
+
+public sealed record BrowserReadResult(
+    bool Ok,
+    string TargetId,
+    string Title,
+    string Url,
+    IReadOnlyList<BrowserElementInfo> Elements,
+    bool Truncated,
+    string? Code = null,
+    string? Error = null);
+
+public sealed record BrowserActionResult(
+    bool Ok,
+    string Route,
+    bool Background,
+    bool FocusTouched,
+    bool CursorTouched,
+    bool Verified,
+    string? TargetId = null,
+    string? Code = null,
+    string? Reason = null,
+    string? Error = null,
+    string? Detail = null,
+    int RetryAfterMs = 0);
+
+public sealed record BrowserScreenshotResult(
+    bool Ok,
+    byte[]? JpegBytes,
+    int Width,
+    int Height,
+    string? Hash = null,
+    bool Unchanged = false,
+    string? TargetId = null,
+    string? Code = null,
+    string? Error = null);

@@ -121,6 +121,16 @@ public interface IPcBackend
     Task<ExecResult> RunAllowlistedCommandAsync(ResolvedTerminalCommand resolved, CancellationToken ct = default);
     Task<(bool Ok, string? Error)> ExecutePowerActionAsync(string action, CancellationToken ct = default);
 
+    // Browser CDP v1 background tab control (Chrome / Edge localhost DevToolsActivePort or isolated profile).
+    Task<BrowserTabsResult> BrowserListTabsAsync(CancellationToken ct = default);
+    Task<BrowserReadResult> BrowserReadTabAsync(string targetId, string? selector, string? query, bool interactiveOnly, int maxNodes, CancellationToken ct = default);
+    Task<BrowserActionResult> BrowserClickAsync(string targetId, string? selector, string? elementRef, string? text, double? x, double? y, string button, int clicks, CancellationToken ct = default);
+    Task<BrowserActionResult> BrowserTypeAsync(string targetId, string? selector, string? elementRef, double? x, double? y, string text, bool enter, bool clear, CancellationToken ct = default);
+    Task<BrowserActionResult> BrowserKeyAsync(string targetId, string keySpec, CancellationToken ct = default);
+    Task<BrowserActionResult> BrowserScrollAsync(string targetId, string? selector, double? x, double? y, int deltaY, int deltaX, CancellationToken ct = default);
+    Task<BrowserActionResult> BrowserNavigateAsync(string targetId, string action, string? url, CancellationToken ct = default);
+    Task<BrowserScreenshotResult> BrowserScreenshotAsync(string targetId, string? selector, string? elementRef, int qualityPercent, bool ifChanged, string? sinceHash, CancellationToken ct = default);
+
     /// <summary>Displays a local human-only modal confirmation dialog (rejecting injected input, auto-denies on timeout).</summary>
     Task<bool> ConfirmActionLocallyAsync(PowerConfirmRequest request, CancellationToken ct = default);
 

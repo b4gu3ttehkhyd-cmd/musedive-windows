@@ -405,7 +405,110 @@ public sealed class CoreSecurityAndLogicTests
         var hp = health.GetObjectStrict("payload")!;
         Assert.Equal("BackgroundFirst", hp.GetStringStrict("input_mode"));
         Assert.False(hp.GetBoolStrict("yield_on_same_app"));
+        Assert.False(hp.GetBoolStrict("browser_cdp_enabled"));
         Assert.True(hp.GetObjectStrict("latency")!.GetIntStrict("sample_count") >= 5);
+    }
+
+    [Fact]
+    public async Task BrowserCdpRespectsOffByDefaultUrlSafetyBatchRedactionAndTabYielding()
+    {
+        // 1. BrowserSafety strictly enforces localhost-only CDP URLs and blocks sensitive URLs/domains.
+        Assert.True(BrowserSafety.IsLocalhostCdpUrl("ws://127.0.0.1:9222/devtools/browser/abc"));
+        Assert.True(BrowserSafety.IsLocalhostCdpUrl("http://localhost:9222/json/version"));
+        Assert.False(BrowserSafety.IsLocalhostCdpUrl("ws://192.168.1.50:9222/devtools/browser/abc"));
+        Assert.False(BrowserSafety.IsLocalhostCdpUrl("wss://evil.example/cdp"));
+
+        var policy = new UserPolicyConfig();
+        Assert.False(policy.BrowserCdpEnabled); // OFF by default.
+        Assert.True(BrowserSafety.IsBlockedUrl("chrome://settings/passwords", policy.BlockedBrowserDomains, out _));
+        Assert.True(BrowserSafety.IsBlockedUrl("chrome-extension://abcdef/popup.html", policy.BlockedBrowserDomains, out _));
+        Assert.True(BrowserSafety.IsBlockedUrl("file:///C:/Users/Jeffrey/secret.txt", policy.BlockedBrowserDomains, out _));
+        Assert.True(BrowserSafety.IsBlockedUrl("https://vault.bitwarden.com/#/vault", policy.BlockedBrowserDomains, out _));
+        Assert.False(BrowserSafety.IsBlockedUrl("https://antigravity.google/chat", policy.BlockedBrowserDomains, out _));
+
+        // 2. Audit redaction scrubs pc.browser_type text both top-level and inside pc.batch.
+        var topSanitized = AuditRedactor.SanitizeParams("pc.browser_type", new JsonObject { ["target_id"] = "t1", ["text"] = "private draft message" });
+        Assert.DoesNotContain("private draft message", topSanitized);
+        Assert.Contains("<text:21 chars>", topSanitized);
+
+        var batchSanitized = AuditRedactor.SanitizeParams("pc.batch", new JsonObject
+        {
+            ["target_id"] = "t1",
+            ["steps"] = new JsonArray(new JsonObject
+            {
+                ["command"] = "pc.browser_type",
+                ["params"] = new JsonObject { ["selector"] = "textarea", ["text"] = "secret chat prompt" },
+            }),
+        });
+        Assert.DoesNotContain("secret chat prompt", batchSanitized);
+        Assert.Contains("<text:18 chars>", batchSanitized);
+
+        var backend = new FakePcBackend { HumanCooldownMs = 3500 }; // Owner actively typing elsewhere!
+        var audit = new MemoryAuditLogger();
+        var yields = new List<string>();
+        var gate = new CommandGate(() => policy, () => false);
+        var dispatcher = new PcDispatcher(
+            backend, gate, () => policy, audit,
+            isRunning: () => true, isConnected: () => true, isPausedByUser: () => false,
+            uploadFile: (_, _, _, _, _) => Task.FromResult(true),
+            appVersion: "0.3.0",
+            onConflictYield: app => yields.Add(app));
+
+        // 3. Browser CDP commands are denied while BrowserCdpEnabled == false.
+        var denied = await dispatcher.HandleAsync("pc.browser_tabs", new JsonObject(), CancellationToken.None);
+        Assert.False(denied.GetBoolStrict("ok"));
+        Assert.Equal("capability_disabled", denied.GetObjectStrict("payload")?.GetStringStrict("code"));
+
+        // 4. Enable Browser CDP: works in background even while owner is active elsewhere (HumanCooldownMs > 0).
+        policy.BrowserCdpEnabled = true;
+        var tabs = await dispatcher.HandleAsync("pc.browser_tabs", new JsonObject(), CancellationToken.None);
+        Assert.True(tabs.GetBoolStrict("ok"));
+        Assert.Equal("cdp_tabs", tabs.GetObjectStrict("payload")?.GetStringStrict("route"));
+
+        // 5. pc.browser_read redacts password inputs.
+        var read = await dispatcher.HandleAsync("pc.browser_read", new JsonObject { ["target_id"] = "tab-bg" }, CancellationToken.None);
+        Assert.True(read.GetBoolStrict("ok"));
+        var readEls = read.GetObjectStrict("payload")!.GetArrayStrict("elements")!;
+        Assert.Equal("[password]", readEls[0]!.AsObject().GetStringStrict("name"));
+        Assert.Null(readEls[0]!.AsObject().GetStringStrict("value"));
+
+        // 6. pc.browser_navigate blocks sensitive URLs before hitting backend.
+        var navBlocked = await dispatcher.HandleAsync("pc.browser_navigate", new JsonObject
+        {
+            ["target_id"] = "tab-bg",
+            ["action"] = "goto",
+            ["url"] = "chrome://settings/passwords",
+        }, CancellationToken.None);
+        Assert.False(navBlocked.GetBoolStrict("ok"));
+        Assert.Equal("blocked_browser_url", navBlocked.GetObjectStrict("payload")?.GetStringStrict("code"));
+
+        // 7. pc.batch forwards default target_id to browser steps and keeps cursor/focus untouched.
+        var batchRes = await dispatcher.HandleAsync("pc.batch", new JsonObject
+        {
+            ["target_id"] = "tab-bg",
+            ["steps"] = new JsonArray(
+                new JsonObject { ["command"] = "pc.browser_click", ["params"] = new JsonObject { ["selector"] = "#editor" } },
+                new JsonObject { ["command"] = "pc.browser_type", ["params"] = new JsonObject { ["selector"] = "#editor", ["text"] = "hello tofu", ["enter"] = true } }),
+        }, CancellationToken.None);
+        Assert.True(batchRes.GetBoolStrict("ok"));
+        Assert.Equal(2, batchRes.GetObjectStrict("payload")?.GetIntStrict("completed_steps"));
+        Assert.Equal("tab-bg", backend.LastBrowserTargetId);
+        Assert.False(batchRes.GetObjectStrict("payload")?.GetBoolStrict("cursor_touched"));
+        Assert.False(batchRes.GetObjectStrict("payload")?.GetBoolStrict("focus_touched"));
+
+        // 8. Same-tab conflict returns tab_in_use_by_user with retry_after_ms and triggers yield callback.
+        backend.NextBrowserTypeResult = new BrowserActionResult(false, "cdp_insert_text", true, false, false, false,
+            TargetId: "tab-visible", Code: "tab_in_use_by_user", Reason: "Owner is actively using this tab.", Error: "Owner is actively using this tab.", RetryAfterMs: 3200);
+        var tabYield = await dispatcher.HandleAsync("pc.browser_type", new JsonObject
+        {
+            ["target_id"] = "tab-visible",
+            ["selector"] = "#editor",
+            ["text"] = "should yield",
+        }, CancellationToken.None);
+        Assert.False(tabYield.GetBoolStrict("ok"));
+        Assert.Equal("tab_in_use_by_user", tabYield.GetObjectStrict("payload")?.GetStringStrict("code"));
+        Assert.Equal(3200, tabYield.GetObjectStrict("payload")?.GetIntStrict("retry_after_ms"));
+        Assert.Contains("browser tab", yields);
     }
 
     private sealed class MemoryAuditLogger : IAuditLogger
@@ -429,6 +532,8 @@ public sealed class CoreSecurityAndLogicTests
         public int PowerExecutions { get; private set; }
         public int ForegroundClicks { get; private set; }
         public ActionExecutionResult? NextBackgroundClickResult { get; set; }
+        public BrowserActionResult? NextBrowserTypeResult { get; set; }
+        public string? LastBrowserTargetId { get; private set; }
         public bool NextScreenshotUnchanged { get; set; }
         public bool CancelMidFlightOnNextType { get; set; }
         public int TriggerConflictOnCallNumber { get; set; }
@@ -543,6 +648,40 @@ public sealed class CoreSecurityAndLogicTests
         public Task<(bool, string?, string?)> SaveDownloadFileAsync(string safeFileName, byte[] data, CancellationToken ct = default) => Task.FromResult<(bool, string?, string?)>((true, "/tmp/downloads/MuseDive/" + safeFileName, null));
         public Task<ExecResult> RunAllowlistedCommandAsync(ResolvedTerminalCommand resolved, CancellationToken ct = default) => Task.FromResult(new ExecResult(true, 0, "ok", "", false));
         public Task<(bool, string?)> ExecutePowerActionAsync(string action, CancellationToken ct = default) { PowerExecutions++; return Task.FromResult<(bool, string?)>((true, null)); }
+
+        public Task<BrowserTabsResult> BrowserListTabsAsync(CancellationToken ct = default) =>
+            Task.FromResult(new BrowserTabsResult(true, "chrome", "chrome_remote_debugging",
+                [new BrowserTabInfo("tab-bg", "Antigravity", "https://antigravity.google/chat", false, "chrome", false)]));
+
+        public Task<BrowserReadResult> BrowserReadTabAsync(string targetId, string? selector, string? query, bool interactiveOnly, int maxNodes, CancellationToken ct = default) =>
+            Task.FromResult(new BrowserReadResult(true, targetId, "Antigravity", "https://antigravity.google/chat",
+                [new BrowserElementInfo(0, "b:1", "textbox", "input", "RealPwdLabel", "TopSecret", true, true, true, new RectPx(10, 10, 200, 40), "#pwd")], false));
+
+        public Task<BrowserActionResult> BrowserClickAsync(string targetId, string? selector, string? elementRef, string? text, double? x, double? y, string button, int clicks, CancellationToken ct = default)
+        {
+            LastBrowserTargetId = targetId;
+            return Task.FromResult(new BrowserActionResult(true, "cdp_mouse", true, false, false, true, targetId));
+        }
+
+        public Task<BrowserActionResult> BrowserTypeAsync(string targetId, string? selector, string? elementRef, double? x, double? y, string text, bool enter, bool clear, CancellationToken ct = default)
+        {
+            LastBrowserTargetId = targetId;
+            if (NextBrowserTypeResult is not null) return Task.FromResult(NextBrowserTypeResult);
+            return Task.FromResult(new BrowserActionResult(true, "cdp_insert_text", true, false, false, true, targetId));
+        }
+
+        public Task<BrowserActionResult> BrowserKeyAsync(string targetId, string keySpec, CancellationToken ct = default) =>
+            Task.FromResult(new BrowserActionResult(true, "cdp_key", true, false, false, true, targetId));
+
+        public Task<BrowserActionResult> BrowserScrollAsync(string targetId, string? selector, double? x, double? y, int deltaY, int deltaX, CancellationToken ct = default) =>
+            Task.FromResult(new BrowserActionResult(true, "cdp_wheel", true, false, false, true, targetId));
+
+        public Task<BrowserActionResult> BrowserNavigateAsync(string targetId, string action, string? url, CancellationToken ct = default) =>
+            Task.FromResult(new BrowserActionResult(true, "cdp_navigate", true, false, false, true, action == "new_tab" ? "tab-new" : targetId));
+
+        public Task<BrowserScreenshotResult> BrowserScreenshotAsync(string targetId, string? selector, string? elementRef, int qualityPercent, bool ifChanged, string? sinceHash, CancellationToken ct = default) =>
+            Task.FromResult(new BrowserScreenshotResult(true, [0xFF, 0xD8, 0xFF], 800, 600, "hash123", false, targetId));
+
         public Task<bool> ConfirmActionLocallyAsync(PowerConfirmRequest request, CancellationToken ct = default) { ConfirmPromptsShown++; return Task.FromResult(NextConfirmResult); }
         public void ReleaseAllHeldInput() { }
 

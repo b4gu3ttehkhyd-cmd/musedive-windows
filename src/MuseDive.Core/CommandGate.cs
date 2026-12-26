@@ -64,6 +64,18 @@ public sealed class CommandGate(Func<UserPolicyConfig> getPolicy, Func<bool> isP
         if (targetHwnd is not null && backend.IsSelfWindow(targetHwnd.Value))
             return new GateVerdict(false, false, "self_window_protected", "MuseDive's own windows cannot be controlled remotely.");
 
+        if (UserPolicyConfig.IsBrowserCdpCommand(command))
+        {
+            var cdpDecision = policy.DecisionFor(command);
+            return cdpDecision switch
+            {
+                CapabilityDecision.Allow => new GateVerdict(true, false),
+                CapabilityDecision.Ask => new GateVerdict(true, true),
+                _ => new GateVerdict(false, false, "capability_disabled",
+                    "Browser CDP is disabled. Enable 'Browser CDP' in MuseDive PC Settings -> Permissions & Safety."),
+            };
+        }
+
         if (isBackgroundAction)
         {
             var targetWin = targetHwnd is not null ? backend.GetWindowByHandle(targetHwnd.Value) : null;

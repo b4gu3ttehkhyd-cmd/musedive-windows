@@ -142,6 +142,59 @@ public sealed class HumanInputMonitor : IDisposable
         return WindowConflictInfo.None;
     }
 
+    /// <summary>
+    /// Same-tab yielding for Browser CDP:
+    /// Background tabs in the same browser window (or any tab in a minimized browser window) have
+    /// isVisibleTab == false and never conflict, even while the owner actively types or clicks in another tab.
+    /// Only when the target tab is visible AND genuine human input recently touched a browser window showing it
+    /// does MuseDive yield with scope "same_tab".
+    /// </summary>
+    public WindowConflictInfo CheckBrowserTabConflict(string browserProcess, string? tabTitle, bool isVisibleTab)
+    {
+        if (!isVisibleTab) return WindowConflictInfo.None;
+
+        var policy = _getPolicy();
+        var cooldown = Math.Clamp(policy.HumanInputPauseCooldownMs, 500, 60_000);
+        var now = Environment.TickCount64;
+        var normProc = UserPolicyConfig.NormalizeProcessName(browserProcess);
+        var titleNeedle = string.IsNullOrWhiteSpace(tabTitle) ? null : tabTitle.Trim();
+        if (titleNeedle is { Length: > 40 }) titleNeedle = titleNeedle[..40];
+
+        foreach (var (hwndLong, tick) in _humanHwndTicks)
+        {
+            var elapsed = now - tick;
+            if (elapsed >= cooldown) continue;
+            var h = (IntPtr)hwndLong;
+            if (!Win32.IsWindow(h)) continue;
+            var proc = GetNormalizedProcessForHwnd(h);
+            if (!string.IsNullOrEmpty(normProc) && !proc.Equals(normProc, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (!string.IsNullOrEmpty(titleNeedle))
+            {
+                var winTitle = GetWindowTitle(h);
+                if (!string.IsNullOrWhiteSpace(winTitle) &&
+                    !winTitle.Contains(titleNeedle, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+            }
+
+            return new WindowConflictInfo(true, "same_tab", (int)(cooldown - elapsed), normProc);
+        }
+
+        return WindowConflictInfo.None;
+    }
+
+    private static string GetWindowTitle(IntPtr hwnd)
+    {
+        var len = Win32.GetWindowTextLengthW(hwnd);
+        if (len <= 0) return "";
+        var sb = new System.Text.StringBuilder(len + 1);
+        Win32.GetWindowTextW(hwnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
     public IDisposable BeginBackgroundTarget(
         long hwnd,
         string? processName,
